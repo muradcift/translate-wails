@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"embed"
+	"time"
+	"unsafe"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -11,34 +14,56 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+type App struct {
+	ctx context.Context
+}
+
+type TranslationResult struct {
+	TranslatedText string `json:"translatedText"`
+	DetectedSource string `json:"detectedSource"`
+}
+
 func main() {
-	// Create an instance of the app structure
-	app := NewApp()
-
-	// Create application with options
-	err := wails.Run(&options.App{
-		Title:         "Translator",
-		Width:         760,
-		Height:        500,
-		DisableResize: true,
-		Frameless:     true,
-		StartHidden:   true,
-		SingleInstanceLock: &options.SingleInstanceLock{
-			// Empty UniqueId would share a machine-global "wails-app-" namespace
-			// with any other Wails app that does the same.
-			UniqueId: "translate-wails-muradcift",
-		},
-		AssetServer: &assetserver.Options{
-			Assets: assets,
-		},
-		BackgroundColour: &options.RGBA{R: 20, G: 20, B: 25, A: 1},
-		OnStartup:        app.startup,
-		Bind: []interface{}{
-			app,
-		},
-	})
-
-	if err != nil {
+	app := &App{}
+	if err := wails.Run(&options.App{
+		Title:              "Translator",
+		Width:              760,
+		Height:             500,
+		DisableResize:      true,
+		Frameless:          true,
+		StartHidden:        true,
+		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "translate-wails-muradcift"},
+		AssetServer:        &assetserver.Options{Assets: assets},
+		BackgroundColour:   &options.RGBA{R: 20, G: 20, B: 25, A: 1},
+		OnStartup:          app.startup,
+		Bind:               []any{app},
+	}); err != nil {
 		println("Error:", err.Error())
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	a.startHotkeyLoop()
+	a.startKbdHook()
+	go func() {
+		for range 20 {
+			if hwnd := findTranslatorWindow(); hwnd != 0 {
+				pref := uint32(dwmwcpRound)
+				procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), 4)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+}
+
+func (a *App) TranslateText(text, source, target string) (TranslationResult, error) {
+	return translateText(text, source, target)
+}
+
+func (a *App) CopyText(t string) {
+	if t != "" {
+		_ = setClipboardText(t)
 	}
 }

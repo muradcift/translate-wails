@@ -2,80 +2,148 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-// Selected-text capture, clipboard-only by design: snapshot the clipboard,
-// synthesize Ctrl+C into the still-foreground previous app, read, restore.
-//
-// UIA (TextPattern via raw COM vtables) was tried and removed on purpose:
-// real cross-process UIA calls have no timeout, can wedge the hotkey thread
-// on a busy provider, and drag the Wails UI thread into cross-apartment
-// servicing (observed live: window never focuses, "not responding", WebView2
-// browser process exits and Wails kills the process). If UIA is ever
-// revisited it must run on its own throwaway thread with a hard deadline.
-// No COM anywhere on this path.
+const (
+	maxSelectionChars = 5000
+	copyPollWindow    = 400 * time.Millisecond
+)
 
-const maxSelectionChars = 5000
-
-// How long to wait for the synthesized Ctrl+C to actually change the
-// clipboard (sequence-number poll). Fast apps land in a few ms.
-const copyPollWindow = 400 * time.Millisecond
-
-func captureSelection() string {
-	return readSelectionViaClipboard()
+type keyStroke struct {
+	vk uint16
+	up bool
 }
 
-func capSelection(s string) string {
-	if utf8.RuneCountInString(s) > maxSelectionChars {
-		s = string([]rune(s)[:maxSelectionChars])
+func openClipboard() bool {
+	for range 10 {
+		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	return s
+	return false
 }
 
-// readSelectionViaClipboard mirrors the reference fallback, hardened:
-// snapshot clipboard (text + sequence number), synthesize Ctrl+C, poll the
-// sequence number instead of one blind sleep (a successful copy of text
-// identical to the previous clipboard content is no longer misread as
-// "nothing copied"), read, restore.
-func readSelectionViaClipboard() string {
-	before, _ := getClipboardText()
+func setClipboardText(text string) error {
+	if text == "" {
+		return nil
+	}
+	u16, err := windows.UTF16FromString(text)
+	if err != nil {
+		return err
+	}
+	size := uintptr(len(u16)) * 2
+	if !openClipboard() {
+		return errors.New("could not open the clipboard")
+	}
+	defer procCloseClipboard.Call()
+	if r, _, _ := procEmptyClipboard.Call(); r == 0 {
+		return errors.New("could not empty the clipboard")
+	}
+	h, _, _ := procGlobalAlloc.Call(gmemMoveable, size)
+	if h == 0 {
+		return errors.New("could not allocate clipboard memory")
+	}
+	owned := false
+	defer func() {
+		if !owned {
+			procGlobalFree.Call(h)
+		}
+	}()
+	p, _, _ := procGlobalLock.Call(h)
+	if p == 0 {
+		return errors.New("could not lock clipboard memory")
+	}
+	procRtlMoveMemory.Call(p, uintptr(unsafe.Pointer(&u16[0])), size)
+	procGlobalUnlock.Call(h)
+	if r, _, _ := procSetClipboardData.Call(cfUnicodetext, h); r == 0 {
+		return errors.New("could not set clipboard data")
+	}
+	owned = true
+	return nil
+}
+
+func getClipboardText(maxUnits int) (string, bool) {
+	if r, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodetext); r == 0 || !openClipboard() {
+		return "", false
+	}
+	defer procCloseClipboard.Call()
+	h, _, _ := procGetClipboardData.Call(cfUnicodetext)
+	if h == 0 {
+		return "", false
+	}
+	sz, _, _ := procGlobalSize.Call(h)
+	if sz < 2 || sz > 1<<27 {
+		return "", false
+	}
+	p, _, _ := procGlobalLock.Call(h)
+	if p == 0 {
+		return "", false
+	}
+	defer procGlobalUnlock.Call(h)
+	n := min(int(sz/2), 1<<26)
+	if maxUnits > 0 && n > maxUnits {
+		n = maxUnits
+	}
+	if n <= 0 {
+		return "", false
+	}
+	buf := make([]uint16, n)
+	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&buf[0])), p, uintptr(n*2))
+	return windows.UTF16ToString(buf), true
+}
+
+func getClipboardSequenceNumber() uint32 {
+	r, _, _ := procGetClipboardSequenceNumber.Call()
+	return uint32(r)
+}
+
+// capSelection truncates s to maxSelectionChars runes with zero allocation.
+func capSelection(s string) string {
+	if len(s) <= maxSelectionChars {
+		return s
+	}
+	off, _ := advanceRunes(s, maxSelectionChars)
+	return s[:off]
+}
+
+// Clipboard-only selection capture (no UIA / no COM): snapshot -> Ctrl+C ->
+// sequence-number poll -> read -> restore.
+func captureSelection() string {
+	before, _ := getClipboardText(0)
 	seqBefore := getClipboardSequenceNumber()
 	sendCtrlC()
 
 	copied := false
 	deadline := time.Now().Add(copyPollWindow)
-	// Poll fast at first (2 ms) and back off (4, 8, 16 ms): a successful
-	// copy usually lands in 1-5 ms, so the old flat 25 ms sleep added ~20 ms
-	// of average latency. First check above is effectively immediate.
-	delays := []time.Duration{2 * time.Millisecond, 4 * time.Millisecond, 8 * time.Millisecond, 16 * time.Millisecond}
+	delays := [4]time.Duration{2 * time.Millisecond, 4 * time.Millisecond, 8 * time.Millisecond, 16 * time.Millisecond}
 	di := 0
 	for {
 		if getClipboardSequenceNumber() != seqBefore {
 			copied = true
 			break
 		}
-		if time.Now().After(deadline) {
+		rem := time.Until(deadline)
+		if rem <= 0 {
 			break
 		}
-		d := delays[di]
+		d := min(delays[di], rem)
 		if di < len(delays)-1 {
 			di++
 		}
-		if rem := time.Until(deadline); d > rem {
-			d = rem
-		}
-		if d > 0 {
-			time.Sleep(d)
-		}
+		time.Sleep(d)
 	}
 	if !copied {
 		return ""
 	}
-	after, ok := getClipboardText()
+	// Cap UTF-16 read to 32768 units (covers 5000+ runes including surrogate pairs & whitespace).
+	after, ok := getClipboardText(32768)
 	if !ok {
 		return ""
 	}
@@ -84,46 +152,24 @@ func readSelectionViaClipboard() string {
 	if s == "" {
 		return ""
 	}
-	// Restore what was on the clipboard before. Known cost: EmptyClipboard
-	// drops non-text formats (images, file lists) on this path; leaving the
-	// user's selection sitting in the clipboard was judged worse.
-	// Restoring is best-effort: if the clipboard changed since our copy, the
-	// newer content wins.
 	if before != "" && getClipboardSequenceNumber() == seqAfter {
 		_ = setClipboardText(before)
 	}
 	return capSelection(s)
 }
 
-// sendKey synthesizes one keyboard event through SendInput.
-func sendKey(vk uint16, up bool) {
-	var union [32]byte // KEYBDINPUT lives in the first 24 bytes
-	binary.LittleEndian.PutUint16(union[0:], vk)
-	if up {
-		binary.LittleEndian.PutUint32(union[4:], keyeventfKeyup)
-	}
-	var input [inputSize]byte
-	binary.LittleEndian.PutUint32(input[0:], inputKeyboard)
-	copy(input[8:], union[:])
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&input[0])), inputSize)
-}
-
-// keyStroke is one synthesized keyboard event for a batched SendInput call.
-type keyStroke struct {
-	vk uint16
-	up bool
-}
-
-// sendKeys synthesizes several keyboard events in a single SendInput call.
-// Each INPUT is inputSize (40) bytes on 64-bit Windows: a type DWORD at +0,
-// 4 bytes of padding, then a KEYBDINPUT starting at +8 (wVk at +8, dwFlags
-// at +12). Passing the whole batch at once keeps the events adjacent in the
-// input stream and avoids per-event syscall overhead.
-func sendKeys(keys []keyStroke) {
+// sendKeys synthesizes up to 8 keyboard events with zero heap allocation.
+func sendKeys(keys ...keyStroke) {
 	if len(keys) == 0 {
 		return
 	}
-	buf := make([]byte, len(keys)*inputSize)
+	var stack [8 * inputSize]byte
+	var buf []byte
+	if len(keys) <= 8 {
+		buf = stack[:len(keys)*inputSize]
+	} else {
+		buf = make([]byte, len(keys)*inputSize)
+	}
 	for i, k := range keys {
 		off := i * inputSize
 		binary.LittleEndian.PutUint32(buf[off:], inputKeyboard)
@@ -136,26 +182,17 @@ func sendKeys(keys []keyStroke) {
 }
 
 func sendCtrlC() {
-	// WM_HOTKEY fires on Win+T key-down, so the user's Win is almost always
-	// still physically held here. Release the modifiers first (non-negotiable:
-	// otherwise the target app receives Ctrl+Win+C) as ONE SendInput batch.
-	sendKeys([]keyStroke{
-		{vkMenu, true},
-		{vkShift, true},
-		{vkLwin, true},
-		{vkRwin, true},
-	})
-	// Let the release batch be dispatched/processed before Ctrl+C arrives: a
-	// slow foreground app can otherwise still observe Win as held and turn the
-	// copy into Ctrl+Win+C. ~20 ms is enough even on a loaded machine; the old
-	// 4x30 ms was pure waste. Two batches (not one) because the release must be
-	// observed as completed modifier state before Ctrl+C is injected.
+	sendKeys(
+		keyStroke{vkMenu, true},
+		keyStroke{vkShift, true},
+		keyStroke{vkLwin, true},
+		keyStroke{vkRwin, true},
+	)
 	time.Sleep(20 * time.Millisecond)
-	// Ctrl+C as one atomic batch: down, down, up, up in input order.
-	sendKeys([]keyStroke{
-		{vkControl, false},
-		{vkC, false},
-		{vkC, true},
-		{vkControl, true},
-	})
+	sendKeys(
+		keyStroke{vkControl, false},
+		keyStroke{vkC, false},
+		keyStroke{vkC, true},
+		keyStroke{vkControl, true},
+	)
 }

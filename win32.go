@@ -2,9 +2,7 @@ package main
 
 import "golang.org/x/sys/windows"
 
-// Raw Win32 entry points used by the backend. Everything goes through
-// golang.org/x/sys/windows (pure Go, no cgo, no gcc).
-
+// Pure-Go Win32 entry points (x/sys/windows only, no cgo).
 var (
 	modUser32   = windows.NewLazySystemDLL("user32.dll")
 	modKernel32 = windows.NewLazySystemDLL("kernel32.dll")
@@ -71,8 +69,6 @@ const (
 	vkT         = 0x54
 	wmHotkey    = 0x0312
 
-	// Low-level keyboard hook (WH_KEYBOARD_LL): Win+T trigger and the
-	// focus-scoped Win+, settings accelerator. See kbdhook.go.
 	whKeyboardLl  = 13
 	llkhfInjected = 0x10
 	llkhfUp       = 0x80
@@ -80,14 +76,13 @@ const (
 	wmKeyup       = 0x0101
 	wmSyskeydown  = 0x0104
 	wmSyskeyup    = 0x0105
-	wmAppHotkey   = 0x8001 // WM_APP+1: hook-triggered Win+T -> hotkey thread
+	wmAppHotkey   = 0x8001
 
-	// Windows 11 rounded corners via DWM; the call is a silent no-op on Win10.
 	dwmwaWindowCornerPreference = 33
 	dwmwcpRound                 = 2
 
-	swShow    = 5
 	swShowNA  = 4
+	swShow    = 5
 	swRestore = 9
 
 	gwlExstyle      = 0xFFFFFFEC
@@ -101,28 +96,30 @@ const (
 	cfUnicodetext = 13
 	gmemMoveable  = 0x0002
 
-	vkControl  = 0x11
-	vkMenu     = 0x12
-	vkShift    = 0x10
-	vkLwin     = 0x5B
-	vkRwin     = 0x5C
-	vkOemComma = 0xBC
-	vkC        = 0x43
-	// Unassigned VK used as the menu-mask dummy (AHK #MenuMaskKey pattern):
-	// injected after a swallowed Win-combo so the shell sees "a key was used
-	// while Win was held" and does not pop the Start menu on Win release.
+	vkShift        = 0x10
+	vkControl      = 0x11
+	vkMenu         = 0x12
+	vkC            = 0x43
+	vkLwin         = 0x5B
+	vkRwin         = 0x5C
+	vkOemComma     = 0xBC
 	vkMenuMask     = 0xE8
 	keyeventfKeyup = 0x0002
 	inputKeyboard  = 1
-	inputSize      = 40 // sizeof(INPUT) on 64-bit Windows
+	inputSize      = 40
 
 	winhttpAccessAutomaticProxy = 4
+	winhttpDefaultHTTPPort      = 80
 	winhttpDefaultHTTPSPort     = 443
 	winhttpFlagSecure           = 0x00800000
 	winhttpAddreqAddIfNew       = 0x10000000
 	winhttpQueryStatusCode      = 19
 	winhttpQueryRetryAfter      = 36
 	winhttpQueryFlagNumber      = 0x20000000
+	winhttpOptDecompression     = 118
+	winhttpDecompressAll        = 3
+	winhttpOptHTTPProtocol      = 133
+	winhttpProtoHTTP2           = 1
 
 	maxHTTPBody = 8 << 20
 )

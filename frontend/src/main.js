@@ -1,183 +1,139 @@
-import { LANGUAGES } from "./languages.js";
+import "./style.css";
+import { LANGUAGES, LANG_MAP } from "./languages.js";
 import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
 
-// Wails injects `window.runtime` and `window.go` itself in the production
-// build; under plain `vite dev` they don't exist, so every bridge call below
-// is guarded and becomes a harmless no-op there.
-function hasRuntime() {
-  return typeof window !== "undefined" && !!window.runtime;
-}
-
-function appBinding() {
-  return window.go && window.go.main && window.go.main.App;
-}
-
-function hideWindow() {
-  if (hasRuntime()) WindowHide();
-}
-
-function onBridgeEvent(name, cb) {
-  if (hasRuntime()) EventsOn(name, cb);
-}
-
-function translateBridge(text, source, target) {
-  return appBinding().TranslateText(text, source, target);
-}
-
-function copyBridge(text) {
-  return appBinding().CopyText(text);
-}
-
 (() => {
-  const input = document.getElementById("in");
-  const out = document.getElementById("out");
-  const count = document.getElementById("count");
-  const status = document.getElementById("status");
+  const $ = (id) => document.getElementById(id);
+  const app = () => window.go?.main?.App;
+  const onEvt = (name, cb) => window.runtime && EventsOn(name, cb);
 
-  // Raycast tarzı: pencere düğmesi yok, Esc gizler, hotkey geri getirir.
-  // Esc sırası: ayar paneli → dil menüsü → pencereyi gizle.
+  const input = $("in"), out = $("out"), count = $("count"), status = $("status");
+  const speakInBtn = $("speakIn"), speakOutBtn = $("speakOut"), settings = $("settings");
+
+  // Esc order: settings -> language dropdown -> hide window.
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (closeSettings()) return;
-      if (closeOpenDropdown()) return;
-      stopSpeaking();
-      hideWindow();
-    }
+    if (e.key !== "Escape") return;
+    if (closeSettings() || closeOpenDropdown()) return;
+    stopSpeaking();
+    if (window.runtime) WindowHide();
   });
 
-  // Özel dil menüleri (native select popup'u stillenemediği için).
+  // ---- Lazy language dropdowns (0 DOM items at startup, delegated click, O(1) set) ----
   let openDD = null;
-  function closeOpenDropdown() {
+  const closeOpenDropdown = () => {
     if (!openDD) return false;
     openDD.list.hidden = true;
     openDD = null;
     return true;
-  }
-  document.addEventListener("click", () => closeOpenDropdown());
-
-  // Settings pane: Win+, toggles it while the window is focused (backend
-  // hook emits "open-settings"); Esc / ✕ / backdrop click closes it.
-  const settings = document.getElementById("settings");
-  function closeSettings() {
-    if (settings.hidden) return false;
-    settings.hidden = true;
-    return true;
-  }
-  document.getElementById("settingsClose").addEventListener("click", closeSettings);
-  settings.addEventListener("click", (e) => {
-    if (e.target === settings) closeSettings();
-  });
-  onBridgeEvent("open-settings", () => {
-    settings.hidden = !settings.hidden;
-  });
+  };
+  document.addEventListener("click", closeOpenDropdown);
 
   function buildDropdown(btnId, listId, labelId, items, initial) {
-    const btn = document.getElementById(btnId);
-    const list = document.getElementById(listId);
-    const label = document.getElementById(labelId);
+    const btn = $(btnId), list = $(listId), label = $(labelId);
+    let built = false, search = null, rows = null, elMap = null, selectedEl = null;
+
     const dd = {
       list,
       value: initial,
       set(code) {
         dd.value = code;
-        const it = items.find((l) => l.code === code) || items[0];
+        const it = LANG_MAP.get(code) || items[0];
         label.textContent = it.name;
-        for (const el of list.querySelectorAll(".dd-item")) {
-          el.classList.toggle("selected", el.dataset.code === code);
+        if (elMap) {
+          selectedEl?.classList.remove("selected");
+          selectedEl = elMap.get(code) || null;
+          selectedEl?.classList.add("selected");
         }
       },
     };
-    const searchWrap = document.createElement("div");
-    searchWrap.className = "dd-searchwrap";
-    const search = document.createElement("input");
-    search.className = "dd-search";
-    search.placeholder = "Search...";
-    search.autocomplete = "off";
-    search.spellcheck = false;
-    search.addEventListener("click", (e) => e.stopPropagation());
-    search.addEventListener("keydown", (e) => e.stopPropagation());
-    searchWrap.appendChild(search);
-    list.appendChild(searchWrap);
-    const itemsBox = document.createElement("div");
-    itemsBox.className = "dd-items";
-    list.appendChild(itemsBox);
-    const itemEls = [];
-    for (const lang of items) {
-      const el = document.createElement("div");
-      el.className = "dd-item";
-      el.textContent = lang.name;
-      el.dataset.code = lang.code;
-      el.addEventListener("click", (e) => {
+
+    function ensureBuilt() {
+      if (built) return;
+      built = true;
+      const wrap = document.createElement("div");
+      wrap.className = "dd-searchwrap";
+      search = document.createElement("input");
+      search.className = "dd-search";
+      search.placeholder = "Search...";
+      search.autocomplete = "off";
+      search.spellcheck = false;
+      search.addEventListener("click", (e) => e.stopPropagation());
+      search.addEventListener("keydown", (e) => e.stopPropagation());
+      wrap.appendChild(search);
+
+      const box = document.createElement("div");
+      box.className = "dd-items";
+      const frag = document.createDocumentFragment();
+      rows = new Array(items.length);
+      elMap = new Map();
+      for (let i = 0; i < items.length; i++) {
+        const l = items[i];
+        const el = document.createElement("div");
+        el.className = l.code === dd.value ? "dd-item selected" : "dd-item";
+        el.textContent = l.name;
+        el.dataset.code = l.code;
+        if (l.code === dd.value) selectedEl = el;
+        elMap.set(l.code, el);
+        rows[i] = { el, lc: l.lc };
+        frag.appendChild(el);
+      }
+      box.appendChild(frag);
+      box.addEventListener("click", (e) => {
+        const item = e.target.closest(".dd-item");
+        if (!item) return;
         e.stopPropagation();
-        dd.set(lang.code);
+        dd.set(item.dataset.code);
         closeOpenDropdown();
         updateSpellcheck();
         schedule();
       });
-      itemsBox.appendChild(el);
-      itemEls.push(el);
+      search.addEventListener("input", () => {
+        const q = search.value.trim().toLowerCase();
+        for (let i = 0; i < rows.length; i++) {
+          rows[i].el.hidden = q ? !rows[i].lc.includes(q) : false;
+        }
+      });
+      list.append(wrap, box);
     }
-    search.addEventListener("input", () => {
-      const q = search.value.trim().toLowerCase();
-      for (const el of itemEls) {
-        el.style.display = !q || el.textContent.toLowerCase().includes(q) ? "" : "none";
-      }
-    });
+
+    btn.addEventListener("pointerenter", ensureBuilt, { once: true });
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const willOpen = list.hidden;
       closeOpenDropdown();
-      if (willOpen) {
+      if (!willOpen) return;
+      ensureBuilt();
+      if (search.value) {
         search.value = "";
-        for (const el of itemEls) el.style.display = "";
-        list.hidden = false;
-        openDD = dd;
-        setTimeout(() => search.focus(), 0);
+        for (let i = 0; i < rows.length; i++) rows[i].el.hidden = false;
       }
+      list.hidden = false;
+      openDD = dd;
+      setTimeout(() => search.focus(), 0);
     });
+
     dd.set(initial);
     return dd;
   }
 
-  // Yazım denetimi seçili dile uyar: açık kaynak + çeviri sonucu
-  // belli değilse kapalı (cihaz sözlüğü İngilizceyi çizerdi).
   let lastDetected = null;
-  // Chromium sözlük kodları (sözlüğü olmayan dile null → denetim kapalı).
-  function dictLang(code) {
-    if (code === "en") return "en-US";
-    if (code === "pt") return "pt-BR";
-    if (code === "ar" || code === "ja" || code === "zh-CN" || code === "az") return null;
-    return code;
-  }
+  const NO_DICT = new Set(["ar", "ja", "zh-CN", "az"]);
+  const dictLang = (c) => (c === "en" ? "en-US" : c === "pt" ? "pt-BR" : NO_DICT.has(c) ? null : c);
   function updateSpellcheck() {
     const raw = fromSel.value === "auto" ? lastDetected : fromSel.value;
-    const src = raw ? dictLang(raw) : null;
-    if (src) {
-      input.spellcheck = true;
-      input.lang = src;
-    } else {
-      input.spellcheck = false;
-      input.removeAttribute("lang");
-    }
+    const src = raw && input.value.length <= 1000 ? dictLang(raw) : null;
+    input.spellcheck = !!src;
+    if (src) input.lang = src;
+    else input.removeAttribute("lang");
   }
 
   const fromSel = buildDropdown("fromBtn", "fromList", "fromLabel", LANGUAGES, "auto");
-  const toSel = buildDropdown(
-    "toBtn",
-    "toList",
-    "toLabel",
-    LANGUAGES.filter((l) => l.code !== "auto"),
-    "tr",
-  );
+  const toSel = buildDropdown("toBtn", "toList", "toLabel", LANGUAGES.slice(1), "tr");
 
-  // Swap: diller değişir, output metni input'a taşınır ve yeni çiftle
-  // çevrilir — eski input metni düşer. Kaynak Detect language ise algılanan
-  // dil hedefe gider (hiç algılanmadıysa swap anlamsız, dokunma).
-  document.getElementById("swap").addEventListener("click", () => {
+  $("swap").addEventListener("click", () => {
     const from = fromSel.value === "auto" ? lastDetected : fromSel.value;
     if (!from) return;
-    const to = toSel.value;
-    fromSel.set(to);
+    fromSel.set(toSel.value);
     toSel.set(from);
     updateSpellcheck();
     if (out.textContent && !out.classList.contains("placeholder") && !out.classList.contains("error")) {
@@ -187,72 +143,37 @@ function copyBridge(text) {
     schedule();
   });
 
-  let timer = null;
-  let seq = 0;
-  let debounceMs = 300;
-  const RETRY_DELAY = 1500;
-  const RATE_LIMIT_BACKOFF = 1200;
-  const BACKOFF_DECAY = 600;
-  const SOFT_INTERVAL = 250;
-  const CACHE_CAP = 40;
-  let lastKey = "";
-  let lastCallAt = 0;
-  let minInterval = SOFT_INTERVAL; // adaptive throttle floor (ms); soft floor between network calls
-  let backoffRemaining = 0; // successes needed to clear the backoff
-  const translationCache = new Map(); // `${from}|${to}|${text}` -> {translatedText, detectedSource}
-  let countRaf = 0;
-  function schedule() {
+  // ---- Debounced translation + true LRU cache + adaptive 429 throttle ----
+  let timer = null, seq = 0, debounceMs = 300, lastKey = "", lastCallAt = 0;
+  let minInterval = 250, backoffRemaining = 0, countRaf = 0;
+  const translationCache = new Map();
+
+  const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(() => doRun(), debounceMs);
-  }
+  };
 
-  function isRateLimit(err) {
-    if (err && err.code === "RATE_LIMIT") return true;
-    const msg = err instanceof Error ? err.message : String(err == null ? "" : err);
-    return /Rate limited/i.test(msg);
-  }
-
-  function paintOutput(text, isError, isPlaceholder) {
+  function paintOutput(text, isErr, isPh) {
     if (out.textContent !== text) out.textContent = text;
-    const hasErr = out.classList.contains("error");
-    if (isError !== hasErr) {
-      if (isError) out.classList.add("error");
-      else out.classList.remove("error");
-    }
-    const hasPh = out.classList.contains("placeholder");
-    if (isPlaceholder !== hasPh) {
-      if (isPlaceholder) out.classList.add("placeholder");
-      else out.classList.remove("placeholder");
-    }
+    out.classList.toggle("error", isErr);
+    out.classList.toggle("placeholder", isPh);
   }
 
   function updateCount() {
     const compute = () => {
       const v = input.value;
-      const len = v.length;
-      let words = 0;
-      let inWord = false;
+      let words = 0, inWord = false;
       for (let i = 0; i < v.length; i++) {
         const c = v.charCodeAt(i);
-        const ws = c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
-        if (ws) inWord = false;
-        else if (!inWord) {
-          inWord = true;
-          words++;
-        }
+        if (c === 32 || (c >= 9 && c <= 13)) inWord = false;
+        else if (!inWord) { inWord = true; words++; }
       }
-      const next = `${words} Words • ${len} Characters`;
+      const next = `${words} Words • ${v.length} Characters`;
       if (count.textContent !== next) count.textContent = next;
     };
-    if (typeof requestAnimationFrame !== "function") {
-      compute();
-      return;
-    }
+    if (typeof requestAnimationFrame !== "function") return compute();
     if (countRaf) return;
-    countRaf = requestAnimationFrame(() => {
-      countRaf = 0;
-      compute();
-    });
+    countRaf = requestAnimationFrame(() => { countRaf = 0; compute(); });
   }
 
   async function doRun(retry = 0, seqId = null) {
@@ -267,11 +188,13 @@ function copyBridge(text) {
     const key = `${fromSel.value}|${toSel.value}|${text}`;
     if (retry === 0) {
       if (key === lastKey) return;
-      // Client-side cache: instant paint, no network, no throttle wait.
       const cached = translationCache.get(key);
       if (cached) {
         if (seqId === null) seqId = ++seq;
         if (seqId !== seq) return;
+        // Promote to MRU.
+        translationCache.delete(key);
+        translationCache.set(key, cached);
         paintOutput(cached.translatedText, false, false);
         status.textContent = "";
         lastKey = key;
@@ -285,18 +208,15 @@ function copyBridge(text) {
       const wait = minInterval - (Date.now() - lastCallAt);
       if (wait > 0) {
         clearTimeout(timer);
-        timer = setTimeout(() => {
-          if (seqId === seq) doRun(0, seqId);
-        }, wait);
+        timer = setTimeout(() => { if (seqId === seq) doRun(0, seqId); }, wait);
         return;
       }
-    } else if (seqId !== seq) {
-      return;
-    }
+    } else if (seqId !== seq) return;
+
     lastCallAt = Date.now();
     status.textContent = retry > 0 ? "Rate limited, retrying…" : "Translating…";
     try {
-      const r = await translateBridge(text, fromSel.value, toSel.value);
+      const r = await app().TranslateText(text, fromSel.value, toSel.value);
       if (seqId !== seq) return;
       paintOutput(r.translatedText, false, false);
       status.textContent = "";
@@ -305,172 +225,126 @@ function copyBridge(text) {
         lastDetected = r.detectedSource;
         updateSpellcheck();
       }
-      // Store in cache (FIFO eviction on overflow).
-      if (!translationCache.has(key)) {
-        if (translationCache.size >= CACHE_CAP) {
-          const oldest = translationCache.keys().next().value;
-          translationCache.delete(oldest);
-        }
-      }
+      if (translationCache.has(key)) translationCache.delete(key);
+      else if (translationCache.size >= 40) translationCache.delete(translationCache.keys().next().value);
       translationCache.set(key, { translatedText: r.translatedText, detectedSource: r.detectedSource });
-      // Decay adaptive backoff on success.
       if (backoffRemaining > 0) {
         backoffRemaining--;
-        minInterval = backoffRemaining > 0 ? BACKOFF_DECAY : SOFT_INTERVAL;
+        minInterval = backoffRemaining > 0 ? 600 : 250;
       }
     } catch (err) {
       if (seqId !== seq) return;
-      if (isRateLimit(err)) {
-        minInterval = RATE_LIMIT_BACKOFF;
-        // 429 sonrası 4 başarılı çağrı decay tabanında kalır, sonra 250 ms'ye döner.
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (err?.code === "RATE_LIMIT" || /Rate limited/i.test(msg)) {
+        minInterval = 1200;
         backoffRemaining = 4;
-        // Backend zaten ortak cooldown ile retry yaptığı için ön yüz tek retry eder.
         if (retry < 1) {
           status.textContent = "Rate limited, retrying…";
           clearTimeout(timer);
-          timer = setTimeout(() => {
-            if (seqId === seq) doRun(retry + 1, seqId);
-          }, RETRY_DELAY);
+          timer = setTimeout(() => { if (seqId === seq) doRun(retry + 1, seqId); }, 1500);
           return;
         }
       }
-      const msg = err instanceof Error ? err.message : String(err);
       paintOutput(msg, true, false);
       status.textContent = "";
     }
   }
 
   input.addEventListener("input", () => {
+    updateSpellcheck();
     updateCount();
     schedule();
   });
 
-  document.getElementById("copybtn").addEventListener("click", () => {
+  $("copybtn").addEventListener("click", () => {
     const t = out.textContent;
-    if (t && !out.classList.contains("placeholder")) {
-      Promise.resolve(copyBridge(t)).catch(() => {});
-    }
+    if (t && !out.classList.contains("placeholder")) Promise.resolve(app()?.CopyText(t)).catch(() => {});
   });
 
-  // ---- Settings (persisted in localStorage) ----
+  // ---- Lazy settings panel (built once on first Win+, open) ----
   const THEMES = [
-    { id: "default", name: "Default", swatch: ["#1b1b22", "#5aa2ff", "#f2f2f5"] },
-    { id: "tokyo-night", name: "Tokyo Night", swatch: ["#1a1b26", "#7aa2f7", "#c0caf5"] },
-    { id: "catppuccin", name: "Catppuccin", swatch: ["#1e1e2e", "#b4befe", "#cdd6f4"] },
-    { id: "dracula", name: "Dracula", swatch: ["#282a36", "#bd93f9", "#f8f8f2"] },
-    { id: "nord", name: "Nord", swatch: ["#2e3440", "#88c0d0", "#e5e9f0"] },
-    { id: "gruvbox", name: "Gruvbox", swatch: ["#282828", "#83a598", "#ebdbb2"] },
-    { id: "one-dark", name: "One Dark", swatch: ["#282c34", "#61afef", "#d7dae0"] },
+    ["default", "Default", "#1b1b22", "#5aa2ff", "#f2f2f5"],
+    ["tokyo-night", "Tokyo Night", "#1a1b26", "#7aa2f7", "#c0caf5"],
+    ["catppuccin", "Catppuccin", "#1e1e2e", "#b4befe", "#cdd6f4"],
+    ["dracula", "Dracula", "#282a36", "#bd93f9", "#f8f8f2"],
+    ["nord", "Nord", "#2e3440", "#88c0d0", "#e5e9f0"],
+    ["gruvbox", "Gruvbox", "#282828", "#83a598", "#ebdbb2"],
+    ["one-dark", "One Dark", "#282c34", "#61afef", "#d7dae0"],
   ];
-  const DEBOUNCE_OPTIONS = [150, 300, 500, 800];
-
-  function loadSettings() {
-    try {
-      const raw = JSON.parse(localStorage.getItem("settings") || "{}");
-      return {
-        debounce: DEBOUNCE_OPTIONS.includes(raw.debounce) ? raw.debounce : 300,
-        theme: THEMES.some((t) => t.id === raw.theme) ? raw.theme : "default",
-      };
-    } catch {
-      return { debounce: 300, theme: "default" };
-    }
-  }
-  const appSettings = loadSettings();
+  const DEBOUNCE_OPTS = [150, 300, 500, 800];
+  let appSettings = { debounce: 300, theme: "default" };
+  try {
+    const raw = JSON.parse(localStorage.getItem("settings") || "{}");
+    if (DEBOUNCE_OPTS.includes(raw.debounce)) appSettings.debounce = raw.debounce;
+    if (THEMES.some((t) => t[0] === raw.theme)) appSettings.theme = raw.theme;
+  } catch {}
   debounceMs = appSettings.debounce;
-  function saveSettings() {
-    try {
-      localStorage.setItem("settings", JSON.stringify(appSettings));
-    } catch {}
-  }
-  function applyTheme(id) {
-    document.documentElement.dataset.theme = id;
-  }
+  document.documentElement.dataset.theme = appSettings.theme;
 
-  const segButtons = [];
-  const themeButtons = [];
+  const saveSettings = () => { try { localStorage.setItem("settings", JSON.stringify(appSettings)); } catch {} };
+  let settingsBuilt = false, segBtns = [], themeBtns = [];
   function syncSettingsUI() {
-    for (const { b, ms } of segButtons) {
-      b.classList.toggle("selected", appSettings.debounce === ms);
-    }
-    for (const { b, id } of themeButtons) {
-      b.classList.toggle("selected", appSettings.theme === id);
-    }
+    for (const [b, ms] of segBtns) b.classList.toggle("selected", appSettings.debounce === ms);
+    for (const [b, id] of themeBtns) b.classList.toggle("selected", appSettings.theme === id);
   }
-  function buildSettingsUI() {
-    const seg = document.getElementById("debounceSeg");
-    for (const ms of DEBOUNCE_OPTIONS) {
+  function ensureSettingsUI() {
+    if (settingsBuilt) return;
+    settingsBuilt = true;
+    const seg = $("debounceSeg");
+    for (const ms of DEBOUNCE_OPTS) {
       const b = document.createElement("button");
       b.className = "seg-btn";
       b.textContent = `${ms} ms`;
       b.addEventListener("click", () => {
-        appSettings.debounce = ms;
-        debounceMs = ms;
+        appSettings.debounce = debounceMs = ms;
         saveSettings();
         syncSettingsUI();
       });
       seg.appendChild(b);
-      segButtons.push({ b, ms });
+      segBtns.push([b, ms]);
     }
-    const grid = document.getElementById("themeGrid");
-    for (const t of THEMES) {
+    const grid = $("themeGrid");
+    for (const [id, name, c0, c1, c2] of THEMES) {
       const b = document.createElement("button");
       b.className = "theme-opt";
-      b.innerHTML =
-        `<span class="swatch">` +
-        t.swatch.map((c) => `<i style="background:${c}"></i>`).join("") +
-        `</span><span>${t.name}</span>`;
+      b.innerHTML = `<span class="swatch"><i style="background:${c0}"></i><i style="background:${c1}"></i><i style="background:${c2}"></i></span><span>${name}</span>`;
       b.addEventListener("click", () => {
-        appSettings.theme = t.id;
-        applyTheme(t.id);
+        appSettings.theme = id;
+        document.documentElement.dataset.theme = id;
         saveSettings();
         syncSettingsUI();
       });
       grid.appendChild(b);
-      themeButtons.push({ b, id: t.id });
+      themeBtns.push([b, id]);
     }
     syncSettingsUI();
   }
+  const closeSettings = () => {
+    if (settings.hidden) return false;
+    settings.hidden = true;
+    return true;
+  };
+  $("settingsClose").addEventListener("click", closeSettings);
+  settings.addEventListener("click", (e) => { if (e.target === settings) closeSettings(); });
+  onEvt("open-settings", () => {
+    if (settings.hidden) ensureSettingsUI();
+    settings.hidden = !settings.hidden;
+  });
 
-  updateCount();
-  updateSpellcheck();
-  applyTheme(appSettings.theme);
-  buildSettingsUI();
+  // ---- TTS (Go WinHTTP bridge -> blob MP3 + prefetched next chunk, lazy local fallback) ----
+  const speechAvail = "speechSynthesis" in window;
+  let speakingBtn = null, currentAudio = null, currentAudioUrl = null, speechToken = 0, voices = null;
+  const pendingTtsUrls = new Set();
 
-  // ---- Text-to-speech: keyless Google TTS via the Go backend. The
-  // WebView2 network layer could not reach translate_tts from inside the
-  // page (fetch and <audio> both failed), so the MP3 is downloaded by the
-  // same Go transport that does the translation (WinHTTP primary) and
-  // arrives as base64; we play it from a blob. Local speechSynthesis
-  // voices are the fallback for offline / throttled moments and for when
-  // the source language is unknown. ----
-  const speechAvailable = "speechSynthesis" in window;
-  let speakingBtn = null;
-  let currentAudio = null;
-  let currentAudioUrl = null;
-  let speechToken = 0; // bumped on stop: invalidates in-flight async chains
-  let voices = [];
-  const pendingTtsUrls = new Set(); // blob URLs not yet played/revoked
-
-  function ttsLang(code) {
-    if (!code) return null;
-    if (code === "en") return "en-US";
-    if (code === "pt") return "pt-BR";
-    if (code.includes("-")) return code; // zh-CN, zh-TW, pt-BR …
-    return `${code}-${code.toUpperCase()}`; // tr -> tr-TR, de -> de-DE …
-  }
-
-  function refreshVoices() {
-    voices = window.speechSynthesis.getVoices() || [];
-  }
-  if (speechAvailable) {
-    refreshVoices();
-    window.speechSynthesis.onvoiceschanged = refreshVoices;
-  }
+  const ttsLang = (c) => (!c ? null : c === "en" ? "en-US" : c === "pt" ? "pt-BR" : c.includes("-") ? c : `${c}-${c.toUpperCase()}`);
+  const revokeUrl = (u) => { try { URL.revokeObjectURL(u); } catch {} };
 
   function pickVoice(lang) {
-    if (!voices.length) refreshVoices();
-    const l = lang.toLowerCase();
-    const base = l.split("-")[0];
+    if (!voices) {
+      voices = window.speechSynthesis.getVoices() || [];
+      window.speechSynthesis.onvoiceschanged = () => { voices = window.speechSynthesis.getVoices() || []; };
+    }
+    const l = lang.toLowerCase(), base = l.split("-")[0];
     return (
       voices.find((v) => v.lang.replace("_", "-").toLowerCase() === l) ||
       voices.find((v) => v.lang.replace("_", "-").toLowerCase().startsWith(base)) ||
@@ -480,13 +354,11 @@ function copyBridge(text) {
 
   function setSpeakingUI(btn) {
     speakingBtn = btn;
-    for (const id of ["speakIn", "speakOut"]) {
-      document.getElementById(id).classList.toggle("speaking", document.getElementById(id) === btn);
-    }
+    speakInBtn.classList.toggle("speaking", speakInBtn === btn);
+    speakOutBtn.classList.toggle("speaking", speakOutBtn === btn);
   }
 
   function ttsChunk(text) {
-    // Google TTS serves ~200 chars per request; cut at word boundaries.
     const chunks = [];
     let rest = text.trim();
     while (rest.length > 190) {
@@ -501,36 +373,25 @@ function copyBridge(text) {
 
   function stopSpeaking() {
     speechToken++;
-    // Revoke every blob URL still pending (prefetched / not yet played).
-    for (const u of pendingTtsUrls) {
-      try {
-        URL.revokeObjectURL(u);
-      } catch {}
-    }
+    for (const u of pendingTtsUrls) revokeUrl(u);
     pendingTtsUrls.clear();
     if (currentAudio) {
       const a = currentAudio;
       currentAudio = null;
-      a.onended = null;
-      a.onerror = null;
+      a.onended = a.onerror = null;
       a.pause();
       a.removeAttribute("src");
     }
     if (currentAudioUrl) {
-      try {
-        URL.revokeObjectURL(currentAudioUrl);
-      } catch {}
+      revokeUrl(currentAudioUrl);
       currentAudioUrl = null;
     }
-    if (speechAvailable) window.speechSynthesis.cancel();
+    if (speechAvail) window.speechSynthesis.cancel();
     setSpeakingUI(null);
   }
 
   function speakLocal(text, langCode) {
-    if (!speechAvailable) {
-      setSpeakingUI(null);
-      return;
-    }
+    if (!speechAvail) return setSpeakingUI(null);
     const u = new SpeechSynthesisUtterance(text);
     const lang = ttsLang(langCode);
     if (lang) {
@@ -538,41 +399,19 @@ function copyBridge(text) {
       const v = pickVoice(lang);
       if (v) u.voice = v;
     }
-    u.onend = () => setSpeakingUI(null);
-    u.onerror = () => setSpeakingUI(null);
+    u.onend = u.onerror = () => setSpeakingUI(null);
     window.speechSynthesis.speak(u);
-  }
-
-  function ttsUnavailableNotice() {
-    status.textContent = "Google TTS unavailable — using local voice";
-    setTimeout(() => {
-      if (status.textContent.startsWith("Google TTS")) status.textContent = "";
-    }, 4000);
-  }
-
-  // One chunk from the Go backend (WinHTTP transport, the same wire the
-  // translation uses) as base64 MP3, played from a blob URL.
-  function speakBridge(text, lang) {
-    const app = appBinding();
-    if (!app) return Promise.reject(new Error("no bridge (plain vite dev?)"));
-    return app.SpeakTTS(text, lang);
-  }
-
-  function b64ToBlobUrl(b64) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
   }
 
   async function ttsChunkUrl(text, lang) {
     const myToken = speechToken;
-    const b64 = await speakBridge(text, lang);
-    const url = b64ToBlobUrl(b64);
-    if (myToken !== speechToken) {
-      URL.revokeObjectURL(url);
-      return url;
-    }
+    const a = app();
+    if (!a) throw new Error("no bridge");
+    const bin = atob(await a.SpeakTTS(text, lang));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
+    if (myToken !== speechToken) { revokeUrl(url); return url; }
     pendingTtsUrls.add(url);
     return url;
   }
@@ -586,13 +425,12 @@ function copyBridge(text) {
       const done = () => {
         if (currentAudio === a) {
           currentAudio = null;
-          URL.revokeObjectURL(url);
+          revokeUrl(url);
           if (currentAudioUrl === url) currentAudioUrl = null;
         }
         resolve();
       };
-      a.onended = done;
-      a.onerror = done;
+      a.onended = a.onerror = done;
       a.play().catch(done);
     });
   }
@@ -602,45 +440,22 @@ function copyBridge(text) {
     let next = ttsChunkUrl(texts[0], lang);
     for (let i = 0; i < texts.length; i++) {
       let blobUrl = null;
-      try {
-        blobUrl = await next;
-      } catch (e) {
-        console.warn("TTS bridge failed:", e);
-      }
+      try { blobUrl = await next; } catch {}
       if (token !== speechToken) {
-        if (blobUrl) {
-          pendingTtsUrls.delete(blobUrl);
-          try {
-            URL.revokeObjectURL(blobUrl);
-          } catch {}
-        }
+        if (blobUrl) { pendingTtsUrls.delete(blobUrl); revokeUrl(blobUrl); }
         return;
       }
       if (!blobUrl) {
-        ttsUnavailableNotice();
-        speakLocal(texts.slice(i).join(" "), lang);
-        return;
+        status.textContent = "Google TTS unavailable — using local voice";
+        setTimeout(() => { if (status.textContent.startsWith("Google TTS")) status.textContent = ""; }, 4000);
+        return speakLocal(texts.slice(i).join(" "), lang);
       }
-      // Prefetch the next chunk while this one plays.
       const prefetch = i + 1 < texts.length ? ttsChunkUrl(texts[i + 1], lang) : null;
       next = prefetch;
       await playBlob(blobUrl);
       if (token !== speechToken) {
-        try {
-          URL.revokeObjectURL(blobUrl);
-        } catch {}
-        if (prefetch) {
-          prefetch
-            .then((u) => {
-              if (token !== speechToken && u) {
-                pendingTtsUrls.delete(u);
-                try {
-                  URL.revokeObjectURL(u);
-                } catch {}
-              }
-            })
-            .catch(() => {});
-        }
+        revokeUrl(blobUrl);
+        prefetch?.then((u) => { if (token !== speechToken && u) { pendingTtsUrls.delete(u); revokeUrl(u); } }).catch(() => {});
         return;
       }
     }
@@ -649,50 +464,39 @@ function copyBridge(text) {
 
   function speak(text, langCode, btn) {
     if (!text) return;
-    if (speakingBtn === btn) {
-      stopSpeaking();
-      return;
-    }
+    if (speakingBtn === btn) return stopSpeaking();
     stopSpeaking();
     setSpeakingUI(btn);
-    if (!langCode) {
-      // Source is Detect language and nothing has been detected yet:
-      // read with the local default voice.
-      speakLocal(text, null);
-      return;
-    }
+    if (!langCode) return speakLocal(text, null);
     speakChunks(ttsChunk(text), langCode);
   }
 
-  for (const id of ["speakIn", "speakOut"]) document.getElementById(id).hidden = false;
-  document.getElementById("speakIn").addEventListener("click", () => {
-    const lang = fromSel.value === "auto" ? lastDetected : fromSel.value;
-    speak(input.value.trim(), lang, document.getElementById("speakIn"));
+  speakInBtn.addEventListener("click", () => {
+    speak(input.value.trim(), fromSel.value === "auto" ? lastDetected : fromSel.value, speakInBtn);
   });
-  document.getElementById("speakOut").addEventListener("click", () => {
+  speakOutBtn.addEventListener("click", () => {
     const t = out.textContent;
-    if (!t || out.classList.contains("placeholder") || out.classList.contains("error")) return;
-    speak(t, toSel.value, document.getElementById("speakOut"));
+    if (t && !out.classList.contains("placeholder") && !out.classList.contains("error")) speak(t, toSel.value, speakOutBtn);
   });
 
-  // Hotkey: input'u boşaltmıyoruz — eski metin ekranda kalır (flicker ve
-  // stash-restore gecikmesi yok), prefill seçimle gelirse üzerine yazar,
-  // boş gelirse hiçbir şey yapmaz. Yeni metin akarken konuşma kesilir.
-  // Pencere Esc ile gizliyken gelen geç prefill input'u sessizce doldurur;
-  // sonraki Win+T'de hazır olur.
-  onBridgeEvent("hotkey-pressed", () => {
+  // ---- Hotkey events ----
+  onEvt("hotkey-pressed", () => {
     stopSpeaking();
     status.textContent = "Reading selection…";
     input.focus();
   });
-  onBridgeEvent("prefill", (t) => {
+  onEvt("prefill", (t) => {
     const sel = (t || "").trim();
     if (sel && sel !== input.value) {
       input.value = sel;
+      updateSpellcheck();
       schedule();
     }
     status.textContent = "";
     updateCount();
     input.focus();
   });
+
+  updateCount();
+  updateSpellcheck();
 })();
