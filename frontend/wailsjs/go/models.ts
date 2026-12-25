@@ -63,6 +63,9 @@ export namespace main {
 	export class TranslationResult {
 	    translatedText: string;
 	    detectedSource: string;
+	    engine?: string;
+	    fallbackFrom?: string;
+	    fallbackReason?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new TranslationResult(source);
@@ -72,6 +75,9 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.translatedText = source["translatedText"];
 	        this.detectedSource = source["detectedSource"];
+	        this.engine = source["engine"];
+	        this.fallbackFrom = source["fallbackFrom"];
+	        this.fallbackReason = source["fallbackReason"];
 	    }
 	}
 

@@ -31,12 +31,13 @@ var (
 	errRateLimited   = errors.New("Rate limited by Google. Wait a moment and try again.")
 	errBadJSON       = errors.New("Unexpected server response. Try again shortly.")
 	errNoTranslation = errors.New("The server response did not contain a translation.")
+	errTextTooLong   = errors.New("Text is too long. Shorten it to continue.")
 
 	translateCacheInst = newLRUCache[translateKey, TranslationResult](64, 2*1024*1024)
 	ttsCacheInst       = newLRUCache[ttsKey, string](16, 512*1024)
 )
 
-type translateKey struct{ source, target, text string }
+type translateKey struct{ engine, source, target, text string }
 type ttsKey struct{ lang, text string }
 
 type chunkResult struct {
@@ -516,35 +517,41 @@ func translateChunkRetry(ctx context.Context, chunk, source, target string) (chu
 	return chunkResult{}, errRateLimited
 }
 
+type chunkTranslateFunc func(ctx context.Context, chunk, source, target string) (chunkResult, error)
+
 func translateText(text, source, target string) (TranslationResult, error) {
+	return translateChunks(classicEngineGoogle, text, source, target, translateChunkRetry)
+}
+
+func translateChunks(engine, text, source, target string, translateOne chunkTranslateFunc) (TranslationResult, error) {
 	if strings.TrimSpace(text) == "" {
 		return TranslationResult{}, nil
 	}
-	key := translateKey{source: source, target: target, text: text}
+	key := translateKey{engine: engine, source: source, target: target, text: text}
 	if r, ok := translateCacheInst.get(key); ok {
 		return r, nil
 	}
 	if len(text) > maxChunk*maxChunks && utf8.RuneCountInString(text) > maxChunk*maxChunks {
-		return TranslationResult{}, errors.New("Text is too long. Shorten it to continue.")
+		return TranslationResult{}, errTextTooLong
 	}
 	chunks := splitIntoChunks(text, maxChunk)
 	if len(chunks) > maxChunks {
-		return TranslationResult{}, errors.New("Text is too long. Shorten it to continue.")
+		return TranslationResult{}, errTextTooLong
 	}
 
 	// Single-chunk fast path (no slice, no WaitGroup, no channel).
 	if len(chunks) == 1 {
-		r0, err := translateChunkRetry(context.Background(), chunks[0], source, target)
+		r0, err := translateOne(context.Background(), chunks[0], source, target)
 		if err != nil {
 			return TranslationResult{}, err
 		}
-		final := TranslationResult{TranslatedText: r0.translated, DetectedSource: r0.detected}
-		translateCacheInst.put(key, final, len(source)+len(target)+len(text)+len(final.TranslatedText)+len(final.DetectedSource)+64)
+		final := TranslationResult{TranslatedText: r0.translated, DetectedSource: r0.detected, Engine: engine}
+		translateCacheInst.put(key, final, len(engine)+len(source)+len(target)+len(text)+len(final.TranslatedText)+len(final.DetectedSource)+64)
 		return final, nil
 	}
 
 	results := make([]chunkResult, len(chunks))
-	r0, err := translateChunkRetry(context.Background(), chunks[0], source, target)
+	r0, err := translateOne(context.Background(), chunks[0], source, target)
 	if err != nil {
 		return TranslationResult{}, err
 	}
@@ -574,7 +581,7 @@ func translateText(text, source, target string) (TranslationResult, error) {
 				<-sem
 				return
 			}
-			res, err := translateChunkRetry(ctx, chunks[idx], source, target)
+			res, err := translateOne(ctx, chunks[idx], source, target)
 			<-sem
 			if err != nil {
 				if ctx.Err() == nil {
@@ -605,12 +612,12 @@ func translateText(text, source, target string) (TranslationResult, error) {
 	var detected string
 	for _, r := range results {
 		sb.WriteString(r.translated)
-		if r.detected != "" {
+		if detected == "" && r.detected != "" {
 			detected = r.detected
 		}
 	}
-	final := TranslationResult{TranslatedText: sb.String(), DetectedSource: detected}
-	translateCacheInst.put(key, final, len(source)+len(target)+len(text)+len(final.TranslatedText)+len(final.DetectedSource)+64)
+	final := TranslationResult{TranslatedText: sb.String(), DetectedSource: detected, Engine: engine}
+	translateCacheInst.put(key, final, len(engine)+len(source)+len(target)+len(text)+len(final.TranslatedText)+len(final.DetectedSource)+64)
 	return final, nil
 }
 

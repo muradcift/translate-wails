@@ -21,6 +21,9 @@ type App struct {
 type TranslationResult struct {
 	TranslatedText string `json:"translatedText"`
 	DetectedSource string `json:"detectedSource"`
+	Engine         string `json:"engine,omitempty"`
+	FallbackFrom   string `json:"fallbackFrom,omitempty"`
+	FallbackReason string `json:"fallbackReason,omitempty"`
 }
 
 func main() {
@@ -60,6 +63,10 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) TranslateText(text, source, target string) (TranslationResult, error) {
 	return translateText(text, source, target)
+}
+
+func (a *App) TranslateTextWithEngine(text, source, target, engine string) (TranslationResult, error) {
+	return translateTextWithEngine(text, source, target, engine)
 }
 
 func (a *App) CopyText(t string) {

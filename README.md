@@ -46,8 +46,8 @@ Output: `build/bin/translate-wails.exe` (use `wails dev` for hot reload; plain `
 
 ## Features
 
-- **Instant classic lookups:** Pooled WinHTTP/SChannel client (`translate.googleapis.com`), no account or key required. Long texts split at sentence boundaries (1,200-rune chunks, 3× parallel, up to 72,000 runes).
-- **On-demand or progressive AI layer (`Ctrl+G` / `✨`):** SSE streaming via **Google AI Studio** (`gemini-3.1-flash-lite`), **OpenRouter** (`mistralai/mistral-small-2603` with latency routing), **Groq** (`openai/gpt-oss-120b`), or a **Custom** OpenAI-compatible endpoint (local Ollama / llama.cpp keyless on loopback, or remote gateways), with optional progressive auto-refine for inputs ≥ 3 words and 4 tone presets (`Natural`, `Casual`, `Formal`, `Literal`). Also engages automatically as a fallback if Google returns `429` while an AI endpoint is ready.
+- **Instant classic lookups:** Pooled WinHTTP/SChannel client with selectable keyless engines (**Google** default or **Yandex**), automatic classic-to-classic fallback on rate limits or errors, and no account or key required. Long texts split at sentence boundaries (1,200-rune chunks, 3× parallel, up to 72,000 runes).
+- **On-demand or progressive AI layer (`Ctrl+G` / `✨`):** SSE streaming via **Google AI Studio** (`gemini-3.1-flash-lite`), **OpenRouter** (`mistralai/mistral-small-2603` with latency routing), **Groq** (`openai/gpt-oss-120b`), or a **Custom** OpenAI-compatible endpoint (local Ollama / llama.cpp keyless on loopback, or remote gateways), with optional progressive auto-refine for inputs ≥ 3 words and 4 tone presets (`Natural`, `Casual`, `Formal`, `Literal`). Also engages automatically as a fallback if all classic engines return `429` while an AI endpoint is ready.
 - **194 languages + smart defaults:** Auto-detects source language, initializes target language from your OS locale on first run, remembers your language pair across restarts, and supports language-aware swap (`⇅`).
 - **Read aloud & caching:** Built-in TTS on both panes (Google TTS + local `speechSynthesis` fallback) and separate LRU caches for classic and AI results.
 - **Minimal frameless UI:** 760×500 rounded Windows 11 window, no tray icon or taskbar clutter, 7 themes (Default, Tokyo Night, Catppuccin, Dracula, Nord, Gruvbox, One Dark).
@@ -56,6 +56,7 @@ Output: `build/bin/translate-wails.exe` (use `wails dev` for hot reload; plain `
 
 | Setting | Options | Default |
 |---|---|---|
+| Classic Engine | Google · Yandex | `Google` |
 | Debounce | 150 / 300 / 500 / 800 ms | `300 ms` |
 | Theme | 7 built-in dark themes | `Default` |
 | AI Provider | AI Studio · OpenRouter · Groq · Custom | `AI Studio` |
@@ -71,7 +72,7 @@ UI preferences and your selected language pair persist in `localStorage`. AI key
 
 - No telemetry, analytics, accounts, or update checks.
 - Clipboard is read only during `Win+T` and restored immediately (non-text clipboard formats may be dropped).
-- Only contacts `translate.googleapis.com` by default; your chosen AI endpoint (`generativelanguage.googleapis.com`, `openrouter.ai`, `api.groq.com`, or your configured Custom URL) is called only on `Ctrl+G` / `✨`, when **AI Trigger** is set to `Auto (≥3 words)` with a ready endpoint, or on a Google `429` fallback when configured.
+- Only contacts `translate.googleapis.com` by default (or `browser.translate.yandex.net` when Yandex is selected or engaged as classic fallback); your chosen AI endpoint (`generativelanguage.googleapis.com`, `openrouter.ai`, `api.groq.com`, or your configured Custom URL) is called only on `Ctrl+G` / `✨`, when **AI Trigger** is set to `Auto (≥3 words)` with a ready endpoint, or on a classic `429` fallback when configured.
 
 <details>
 <summary><strong>Under the hood, performance & troubleshooting</strong></summary>

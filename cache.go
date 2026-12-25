@@ -154,6 +154,18 @@ type rateGate struct {
 
 var sharedRateGate rateGate
 
+func (g *rateGate) isPaused() bool {
+	until := g.until.Load()
+	if until == 0 {
+		return false
+	}
+	if time.Now().UnixNano() >= until {
+		g.until.CompareAndSwap(until, 0)
+		return false
+	}
+	return true
+}
+
 func (g *rateGate) pause(d time.Duration) {
 	if d <= 0 {
 		return

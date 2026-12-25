@@ -45,6 +45,11 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     ["one-dark", "One Dark", "#282c34", "#61afef", "#d7dae0"],
   ];
   const DEBOUNCE_OPTS = [150, 300, 500, 800];
+  const CLASSIC_ENGINES = [
+    ["google", "Google"],
+    ["yandex", "Yandex"],
+  ];
+  const CLASSIC_ENGINE_LABELS = Object.fromEntries(CLASSIC_ENGINES);
   const AI_TRIGGER_OPTS = [
     ["manual", "Manual (Ctrl+G)"],
     ["auto", "Auto (≥3 words)"],
@@ -72,6 +77,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   let appSettings = {
     debounce: 300,
     theme: "default",
+    classicEngine: "google",
     from: "auto",
     to: detectDefaultTargetLang(),
     aiTrigger: "manual",
@@ -81,6 +87,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     const raw = JSON.parse(localStorage.getItem("settings") || "{}");
     if (DEBOUNCE_OPTS.includes(raw.debounce)) appSettings.debounce = raw.debounce;
     if (THEMES.some((t) => t[0] === raw.theme)) appSettings.theme = raw.theme;
+    if (CLASSIC_ENGINES.some((e) => e[0] === raw.classicEngine)) appSettings.classicEngine = raw.classicEngine;
     if (typeof raw.from === "string" && LANG_MAP.has(raw.from)) appSettings.from = raw.from;
     if (typeof raw.to === "string" && raw.to !== "auto" && LANG_MAP.has(raw.to)) appSettings.to = raw.to;
     if (AI_TRIGGER_OPTS.some((o) => o[0] === raw.aiTrigger)) appSettings.aiTrigger = raw.aiTrigger;
@@ -264,7 +271,8 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       status.textContent = "";
       return;
     }
-    const key = `${fromSel.value}|${toSel.value}|${text}`;
+    const engine = appSettings.classicEngine || "google";
+    const key = `${engine}|${fromSel.value}|${toSel.value}|${text}`;
     if (retry === 0) {
       if (key === lastKey) return;
       const cached = translationCache.get(key);
@@ -296,19 +304,32 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     lastCallAt = Date.now();
     status.textContent = retry > 0 ? "Rate limited, retrying…" : "Translating…";
     try {
-      const r = await app().TranslateText(text, fromSel.value, toSel.value);
+      const a = app();
+      const r = a.TranslateTextWithEngine
+        ? await a.TranslateTextWithEngine(text, fromSel.value, toSel.value, engine)
+        : await a.TranslateText(text, fromSel.value, toSel.value);
       if (seqId !== seq) return;
       paintOutput(r.translatedText, false, false);
-      status.textContent = "";
+      if (r.fallbackFrom) {
+        const fromLabel = CLASSIC_ENGINE_LABELS[r.fallbackFrom] || r.fallbackFrom;
+        const toLabel = CLASSIC_ENGINE_LABELS[r.engine] || r.engine || "fallback";
+        status.textContent = r.fallbackReason === "rate_limit"
+          ? `${fromLabel} limited → ${toLabel}`
+          : `${fromLabel} unavailable → ${toLabel}`;
+      } else {
+        status.textContent = "";
+      }
       lastKey = key;
       if (r.detectedSource && r.detectedSource !== lastDetected) {
         lastDetected = r.detectedSource;
         updateSpellcheck();
       }
-      if (translationCache.has(key)) translationCache.delete(key);
+      const cacheEngine = r.engine || engine;
+      const cacheKey = `${cacheEngine}|${fromSel.value}|${toSel.value}|${text}`;
+      if (translationCache.has(cacheKey)) translationCache.delete(cacheKey);
       else if (translationCache.size >= 40) translationCache.delete(translationCache.keys().next().value);
-      translationCache.set(key, { translatedText: r.translatedText, detectedSource: r.detectedSource });
-      if (backoffRemaining > 0) {
+      translationCache.set(cacheKey, { translatedText: r.translatedText, detectedSource: r.detectedSource });
+      if (backoffRemaining > 0 && !r.fallbackFrom) {
         backoffRemaining--;
         minInterval = backoffRemaining > 0 ? 600 : 250;
       }
@@ -348,7 +369,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   });
 
   // ---- Lazy settings panel (built once on first Win+, open) ----
-  let settingsBuilt = false, segBtns = [], themeBtns = [], aiTriggerBtns = [], aiToneBtns = [];
+  let settingsBuilt = false, classicEngineBtns = [], segBtns = [], themeBtns = [], aiTriggerBtns = [], aiToneBtns = [];
   let aiSettings = null, aiSettingsPromise = null, aiSegBtns = [], aiPresetBtns = [], aiPresetProvider = "";
   let aiBaseURLGroup = null, aiBaseURLInput = null, aiBaseURLErr = null;
   let aiModelInput = null, aiModelPresets = null, aiKeyInput = null, aiKeyClear = null;
@@ -532,6 +553,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     }
   }
   function syncSettingsUI() {
+    for (const [b, id] of classicEngineBtns) b.classList.toggle("selected", appSettings.classicEngine === id);
     for (const [b, ms] of segBtns) b.classList.toggle("selected", appSettings.debounce === ms);
     for (const [b, id] of themeBtns) b.classList.toggle("selected", appSettings.theme === id);
     for (const [b, id] of aiTriggerBtns) b.classList.toggle("selected", appSettings.aiTrigger === id);
@@ -541,6 +563,25 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   function ensureSettingsUI() {
     if (settingsBuilt) return;
     settingsBuilt = true;
+    const classicSeg = $("classicEngineSeg");
+    for (const [id, label] of CLASSIC_ENGINES) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "seg-btn";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        if (appSettings.classicEngine === id) return;
+        appSettings.classicEngine = id;
+        saveSettings();
+        syncSettingsUI();
+        cancelAI();
+        clearTimeout(timer);
+        lastKey = "";
+        if (input.value.trim()) doRun();
+      });
+      classicSeg.appendChild(b);
+      classicEngineBtns.push([b, id]);
+    }
     const seg = $("debounceSeg");
     for (const ms of DEBOUNCE_OPTS) {
       const b = document.createElement("button");
@@ -677,7 +718,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       activeAIGen = 0;
       aiBtn.classList.remove("loading");
       if (restoreAuto) paintOutput(baseline, false, false);
-      if (status.textContent === "AI refining…" || status.textContent === "AI…" || status.textContent === "Google limited → AI…") {
+      if (status.textContent === "AI refining…" || status.textContent === "AI…" || status.textContent.endsWith("limited → AI…")) {
         status.textContent = "";
       }
       Promise.resolve(app()?.CancelAITranslate?.()).catch(() => {});
@@ -687,7 +728,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   async function maybeTriggerAutoAI(expectedSeq, expectedText, expectedKey) {
     if (appSettings.aiTrigger !== "auto") return;
     if (countWords(expectedText) < AUTO_AI_MIN_WORDS) return;
-    const currentKey = () => `${fromSel.value}|${toSel.value}|${input.value.trim()}`;
+    const currentKey = () => `${appSettings.classicEngine || "google"}|${fromSel.value}|${toSel.value}|${input.value.trim()}`;
     if (expectedSeq !== seq || currentKey() !== expectedKey) return;
     const startReqSeq = aiReqSeq;
     if (!aiSettings) await loadAISettings();
@@ -709,7 +750,8 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       return false;
     }
     if (expectedText !== null && text !== expectedText) return false;
-    if (expectedKey !== null && `${fromSel.value}|${toSel.value}|${text}` !== expectedKey) return false;
+    const currentEngine = appSettings.classicEngine || "google";
+    if (expectedKey !== null && `${currentEngine}|${fromSel.value}|${toSel.value}|${text}` !== expectedKey) return false;
     const a = app();
     if (!a?.StartAITranslate) return false;
     stopSpeaking();
@@ -726,16 +768,17 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     const toCode = toSel.value;
     const sourceName = LANG_MAP.get(fromCode)?.name || "auto-detect";
     const targetName = LANG_MAP.get(toCode)?.name || toCode;
+    const classicLabel = CLASSIC_ENGINE_LABELS[appSettings.classicEngine] || "Classic";
     aiBtn.classList.remove("active");
     aiBtn.classList.add("loading");
-    status.textContent = isAuto ? "AI refining…" : isFallback ? "Google limited → AI…" : "AI…";
+    status.textContent = isAuto ? "AI refining…" : isFallback ? `${classicLabel} limited → AI…` : "AI…";
     try {
       const gen = await a.StartAITranslate(text, fromCode, sourceName, toCode, targetName, appSettings.aiTone);
       if (
         mySeq !== aiReqSeq ||
         (expectedSeq !== null && expectedSeq !== seq) ||
         (expectedText !== null && input.value.trim() !== expectedText) ||
-        (expectedKey !== null && `${fromSel.value}|${toSel.value}|${input.value.trim()}` !== expectedKey)
+        (expectedKey !== null && `${appSettings.classicEngine || "google"}|${fromSel.value}|${toSel.value}|${input.value.trim()}` !== expectedKey)
       ) {
         if (mySeq === aiReqSeq) {
           aiPendingSeq = 0;
@@ -789,8 +832,9 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       aiPendingSeq = 0;
     }
     if (ev.gen !== activeAIGen) return;
+    const classicLabel = CLASSIC_ENGINE_LABELS[appSettings.classicEngine] || "Classic";
     aiBtn.classList.add("loading");
-    status.textContent = aiMode === "auto" ? "AI refining…" : aiMode === "fallback" ? "Google limited → AI…" : "AI…";
+    status.textContent = aiMode === "auto" ? "AI refining…" : aiMode === "fallback" ? `${classicLabel} limited → AI…` : "AI…";
     if (!ev.cached && aiMode !== "auto") paintOutput("", false, false);
   });
   onEvt("ai-delta", (ev) => {
