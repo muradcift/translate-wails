@@ -25,6 +25,11 @@ const (
 	aiProviderOpenRouter = "openrouter"
 	aiProviderGroq       = "groq"
 
+	aiToneNatural = "natural"
+	aiToneCasual  = "casual"
+	aiToneFormal  = "formal"
+	aiToneLiteral = "literal"
+
 	aiStreamTimeout = 60 * time.Second
 	aiMaxSSELine    = 1024 * 1024
 )
@@ -96,6 +101,7 @@ type aiCacheKey struct {
 	model    string
 	from     string
 	to       string
+	tone     string
 	text     string
 }
 
@@ -315,27 +321,73 @@ func (a *App) CancelAITranslate() {
 	}
 }
 
-func buildAISystemPrompt(sourceLangName, targetLangName string) string {
+func normalizeAITone(tone string) string {
+	switch strings.ToLower(strings.TrimSpace(tone)) {
+	case aiToneCasual:
+		return aiToneCasual
+	case aiToneFormal:
+		return aiToneFormal
+	case aiToneLiteral:
+		return aiToneLiteral
+	default:
+		return aiToneNatural
+	}
+}
+
+func buildAISystemPrompt(sourceLangName, targetLangName, tone string) string {
 	if sourceLangName == "" || sourceLangName == "Detect language" {
 		sourceLangName = "auto-detect"
 	}
 	if targetLangName == "" {
 		targetLangName = "Turkish"
 	}
-	return fmt.Sprintf(
-		"You are an expert translator. Translate the user's text naturally and idiomatically into %s (source: %s).\n"+
-			"Rules:\n"+
-			"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
-			"2. Match the original tone, emotion, and formality (sen/siz).\n"+
-			"3. Translate idioms and slang into natural %s equivalents — never word-for-word. If unsure between literal and natural phrasing, choose natural.\n"+
-			"4. Output ONLY the translation, with no quotes, notes, or explanations.",
-		targetLangName, sourceLangName, targetLangName,
-	)
+	switch normalizeAITone(tone) {
+	case aiToneCasual:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text into casual, conversational %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Use a relaxed, friendly, everyday tone and informal address (e.g., informal \"sen\" in Turkish).\n"+
+				"3. Translate idioms and slang into natural, colloquial %s expressions rather than stiff or word-for-word phrasing.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	case aiToneFormal:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text into formal, polished %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Use a polite, professional register and formal address (e.g., respectful \"siz\" in Turkish), avoiding slang or casual contractions.\n"+
+				"3. Render idioms and informal phrases into clear, refined %s equivalents appropriate for professional communication.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	case aiToneLiteral:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text closely and faithfully into %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Stay faithful to the original phrasing, wording, and sentence structure without paraphrasing or embellishing.\n"+
+				"3. Prefer a close, literal rendering over free adaptation while keeping the %s grammatically intelligible.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	default:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text naturally and idiomatically into %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Match the original tone, emotion, and formality (sen/siz).\n"+
+				"3. Translate idioms and slang into natural %s equivalents — never word-for-word. If unsure between literal and natural phrasing, choose natural.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	}
 }
 
 // StartAITranslate begins a streaming AI translation and returns the generation ID.
 // Returns an error containing "NO_API_KEY" if the active provider has no configured key.
-func (a *App) StartAITranslate(text, source, sourceName, target, targetName string) (uint64, error) {
+func (a *App) StartAITranslate(text, source, sourceName, target, targetName, tone string) (uint64, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return 0, errors.New("empty text")
@@ -365,9 +417,10 @@ func (a *App) StartAITranslate(text, source, sourceName, target, targetName stri
 
 	model := pc.Model
 	apiKey := pc.APIKey
-	cacheKey := aiCacheKey{provider: provider, model: model, from: source, to: target, text: trimmed}
+	normTone := normalizeAITone(tone)
+	cacheKey := aiCacheKey{provider: provider, model: model, from: source, to: target, tone: normTone, text: trimmed}
 
-	go a.runAITranslate(ctx, cancel, gen, provider, model, apiKey, trimmed, source, sourceName, target, targetName, cacheKey)
+	go a.runAITranslate(ctx, cancel, gen, provider, model, apiKey, trimmed, source, sourceName, target, targetName, normTone, cacheKey)
 	return gen, nil
 }
 
@@ -396,7 +449,7 @@ func (a *App) runAITranslate(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	gen uint64,
-	provider, model, apiKey, text, source, sourceName, target, targetName string,
+	provider, model, apiKey, text, source, sourceName, target, targetName, tone string,
 	cacheKey aiCacheKey,
 ) {
 	defer cancel()
@@ -411,7 +464,7 @@ func (a *App) runAITranslate(
 	start := time.Now()
 	a.emitAI("ai-start", map[string]any{"gen": gen, "provider": provider, "model": model, "cached": false})
 
-	sysPrompt := buildAISystemPrompt(sourceName, targetName)
+	sysPrompt := buildAISystemPrompt(sourceName, targetName, tone)
 	rawOut, err := streamAITranslation(ctx, provider, model, apiKey, sysPrompt, text, func(delta string) {
 		if ctx.Err() == nil && a.isCurrentAIGen(gen) {
 			a.emitAI("ai-delta", map[string]any{"gen": gen, "text": delta})
@@ -452,7 +505,7 @@ func (a *App) runAITranslate(
 	}
 
 	if cleaned != "" {
-		size := len(cacheKey.provider) + len(cacheKey.model) + len(cacheKey.from) + len(cacheKey.to) + len(cacheKey.text) + len(cleaned) + 64
+		size := len(cacheKey.provider) + len(cacheKey.model) + len(cacheKey.from) + len(cacheKey.to) + len(cacheKey.tone) + len(cacheKey.text) + len(cleaned) + 64
 		aiCacheInst.put(cacheKey, cleaned, size)
 	}
 

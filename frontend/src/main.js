@@ -45,6 +45,17 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     ["one-dark", "One Dark", "#282c34", "#61afef", "#d7dae0"],
   ];
   const DEBOUNCE_OPTS = [150, 300, 500, 800];
+  const AI_TRIGGER_OPTS = [
+    ["manual", "Manual (Ctrl+G)"],
+    ["auto", "Auto (≥3 words)"],
+  ];
+  const AI_TONE_OPTS = [
+    ["natural", "Natural"],
+    ["casual", "Casual"],
+    ["formal", "Formal"],
+    ["literal", "Literal"],
+  ];
+  const AUTO_AI_MIN_WORDS = 3;
   function detectDefaultTargetLang() {
     const raw = (navigator.language || "").trim();
     if (!raw) return "en";
@@ -58,13 +69,22 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     if (LANG_MAP.has(base) && base !== "auto") return base;
     return "en";
   }
-  let appSettings = { debounce: 300, theme: "default", from: "auto", to: detectDefaultTargetLang() };
+  let appSettings = {
+    debounce: 300,
+    theme: "default",
+    from: "auto",
+    to: detectDefaultTargetLang(),
+    aiTrigger: "manual",
+    aiTone: "natural",
+  };
   try {
     const raw = JSON.parse(localStorage.getItem("settings") || "{}");
     if (DEBOUNCE_OPTS.includes(raw.debounce)) appSettings.debounce = raw.debounce;
     if (THEMES.some((t) => t[0] === raw.theme)) appSettings.theme = raw.theme;
     if (typeof raw.from === "string" && LANG_MAP.has(raw.from)) appSettings.from = raw.from;
     if (typeof raw.to === "string" && raw.to !== "auto" && LANG_MAP.has(raw.to)) appSettings.to = raw.to;
+    if (AI_TRIGGER_OPTS.some((o) => o[0] === raw.aiTrigger)) appSettings.aiTrigger = raw.aiTrigger;
+    if (AI_TONE_OPTS.some((o) => o[0] === raw.aiTone)) appSettings.aiTone = raw.aiTone;
   } catch {}
   document.documentElement.dataset.theme = appSettings.theme;
   const saveSettings = () => { try { localStorage.setItem("settings", JSON.stringify(appSettings)); } catch {} };
@@ -212,15 +232,20 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     out.classList.toggle("placeholder", isPh);
   }
 
+  function countWords(v) {
+    let words = 0, inWord = false;
+    for (let i = 0; i < v.length; i++) {
+      const c = v.charCodeAt(i);
+      if (c === 32 || (c >= 9 && c <= 13)) inWord = false;
+      else if (!inWord) { inWord = true; words++; }
+    }
+    return words;
+  }
+
   function updateCount() {
     const compute = () => {
       const v = input.value;
-      let words = 0, inWord = false;
-      for (let i = 0; i < v.length; i++) {
-        const c = v.charCodeAt(i);
-        if (c === 32 || (c >= 9 && c <= 13)) inWord = false;
-        else if (!inWord) { inWord = true; words++; }
-      }
+      const words = countWords(v);
       const next = `${words} Words • ${v.length} Characters`;
       if (count.textContent !== next) count.textContent = next;
     };
@@ -256,6 +281,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
           lastDetected = cached.detectedSource;
           updateSpellcheck();
         }
+        maybeTriggerAutoAI(seqId, text, key);
         return;
       }
       if (seqId === null) seqId = ++seq;
@@ -286,13 +312,14 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
         backoffRemaining--;
         minInterval = backoffRemaining > 0 ? 600 : 250;
       }
+      maybeTriggerAutoAI(seqId, text, key);
     } catch (err) {
       if (seqId !== seq) return;
       const msg = err instanceof Error ? err.message : String(err ?? "");
       if (err?.code === "RATE_LIMIT" || /Rate limited/i.test(msg)) {
         minInterval = 1200;
         backoffRemaining = 4;
-        if (await triggerAITranslate({ fallback: true, expectedSeq: seqId, fallbackKey: key })) {
+        if (await triggerAITranslate({ mode: "fallback", expectedSeq: seqId, fallbackKey: key })) {
           return;
         }
         if (seqId !== seq) return;
@@ -321,8 +348,13 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   });
 
   // ---- Lazy settings panel (built once on first Win+, open) ----
-  let settingsBuilt = false, segBtns = [], themeBtns = [];
-  let aiSettings = null, aiSegBtns = [], aiModelInput = null, aiKeyInput = null, aiKeyClear = null;
+  let settingsBuilt = false, segBtns = [], themeBtns = [], aiTriggerBtns = [], aiToneBtns = [];
+  let aiSettings = null, aiSettingsPromise = null, aiSegBtns = [], aiModelInput = null, aiKeyInput = null, aiKeyClear = null;
+  function hasConfiguredAIKey() {
+    if (!aiSettings?.providers) return false;
+    const active = aiSettings.providers.find((p) => p.id === aiSettings.activeProvider);
+    return Boolean(active?.hasKey);
+  }
   function syncAISettingsUI() {
     if (!settingsBuilt || !aiSettings) return;
     for (const [b, id] of aiSegBtns) b.classList.toggle("selected", aiSettings.activeProvider === id);
@@ -336,12 +368,21 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   }
   async function loadAISettings() {
     const a = app();
-    if (!a?.GetAISettings) return;
-    try {
-      aiSettings = await a.GetAISettings();
-      ensureAIProviderBtns();
-      syncAISettingsUI();
-    } catch {}
+    if (!a?.GetAISettings) return null;
+    if (aiSettingsPromise) return aiSettingsPromise;
+    aiSettingsPromise = (async () => {
+      try {
+        aiSettings = await a.GetAISettings();
+        ensureAIProviderBtns();
+        syncAISettingsUI();
+        return aiSettings;
+      } catch {
+        return null;
+      } finally {
+        aiSettingsPromise = null;
+      }
+    })();
+    return aiSettingsPromise;
   }
   function ensureAIProviderBtns() {
     if (!settingsBuilt || !aiSettings || aiSegBtns.length) return;
@@ -364,6 +405,8 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   function syncSettingsUI() {
     for (const [b, ms] of segBtns) b.classList.toggle("selected", appSettings.debounce === ms);
     for (const [b, id] of themeBtns) b.classList.toggle("selected", appSettings.theme === id);
+    for (const [b, id] of aiTriggerBtns) b.classList.toggle("selected", appSettings.aiTrigger === id);
+    for (const [b, id] of aiToneBtns) b.classList.toggle("selected", appSettings.aiTone === id);
     syncAISettingsUI();
   }
   function ensureSettingsUI() {
@@ -396,6 +439,34 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       grid.appendChild(b);
       themeBtns.push([b, id]);
     }
+    const triggerSeg = $("aiTriggerSeg");
+    for (const [id, label] of AI_TRIGGER_OPTS) {
+      const b = document.createElement("button");
+      b.className = "seg-btn";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        appSettings.aiTrigger = id;
+        saveSettings();
+        if (id === "manual" && aiMode === "auto") cancelAI();
+        if (id === "auto" && !aiSettings) loadAISettings();
+        syncSettingsUI();
+      });
+      triggerSeg.appendChild(b);
+      aiTriggerBtns.push([b, id]);
+    }
+    const toneSeg = $("aiToneSeg");
+    for (const [id, label] of AI_TONE_OPTS) {
+      const b = document.createElement("button");
+      b.className = "seg-btn";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        appSettings.aiTone = id;
+        saveSettings();
+        syncSettingsUI();
+      });
+      toneSeg.appendChild(b);
+      aiToneBtns.push([b, id]);
+    }
     aiModelInput = $("aiModelInput");
     aiKeyInput = $("aiKeyInput");
     aiKeyClear = $("aiKeyClear");
@@ -420,6 +491,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
         syncAISettingsUI();
       } catch {}
     });
+    ensureAIProviderBtns();
     syncSettingsUI();
   }
   const closeSettings = () => {
@@ -443,38 +515,67 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     settings.hidden = !settings.hidden;
   });
 
-  // ---- 2nd-layer AI translation (Ctrl+G / sparkle button + automatic 429 fallback) ----
-  let activeAIGen = 0, aiReqSeq = 0, aiPendingSeq = 0, aiFallbackMode = false, aiFallbackKey = "";
+  // ---- 2nd-layer AI translation (Ctrl+G / sparkle button + optional auto-refine + 429 fallback) ----
+  let activeAIGen = 0, aiReqSeq = 0, aiPendingSeq = 0;
+  let aiMode = "manual", aiFallbackKey = "", aiFirstDeltaPending = false, aiAutoBaseline = "";
   function cancelAI() {
     aiReqSeq++;
-    const hadPending = aiPendingSeq !== 0;
+    const hadActive = activeAIGen !== 0 || aiPendingSeq !== 0;
+    const restoreAuto = hadActive && aiMode === "auto" && !aiFirstDeltaPending && aiAutoBaseline && !out.classList.contains("error");
+    const baseline = aiAutoBaseline;
     aiPendingSeq = 0;
-    aiFallbackMode = false;
+    aiMode = "manual";
     aiFallbackKey = "";
-    if (activeAIGen !== 0 || hadPending) {
+    aiFirstDeltaPending = false;
+    aiAutoBaseline = "";
+    if (hadActive) {
       activeAIGen = 0;
       aiBtn.classList.remove("loading");
+      if (restoreAuto) paintOutput(baseline, false, false);
+      if (status.textContent === "AI refining…" || status.textContent === "AI…" || status.textContent === "Google limited → AI…") {
+        status.textContent = "";
+      }
       Promise.resolve(app()?.CancelAITranslate?.()).catch(() => {});
     }
     aiBtn.classList.remove("active");
   }
+  async function maybeTriggerAutoAI(expectedSeq, expectedText, expectedKey) {
+    if (appSettings.aiTrigger !== "auto") return;
+    if (countWords(expectedText) < AUTO_AI_MIN_WORDS) return;
+    const currentKey = () => `${fromSel.value}|${toSel.value}|${input.value.trim()}`;
+    if (expectedSeq !== seq || currentKey() !== expectedKey) return;
+    const startReqSeq = aiReqSeq;
+    if (!aiSettings) await loadAISettings();
+    if (appSettings.aiTrigger !== "auto") return;
+    if (aiReqSeq !== startReqSeq || expectedSeq !== seq || currentKey() !== expectedKey) return;
+    if (!hasConfiguredAIKey()) return;
+    await triggerAITranslate({ mode: "auto", expectedSeq, expectedText, expectedKey });
+  }
   async function triggerAITranslate(opts = {}) {
-    const fallback = Boolean(opts && opts.fallback);
-    const expectedSeq = opts && typeof opts.expectedSeq === "number" ? opts.expectedSeq : null;
+    const mode = opts?.mode || (opts?.fallback ? "fallback" : "manual");
+    const isAuto = mode === "auto";
+    const isFallback = mode === "fallback";
+    const expectedSeq = typeof opts?.expectedSeq === "number" ? opts.expectedSeq : null;
+    const expectedText = typeof opts?.expectedText === "string" ? opts.expectedText : null;
+    const expectedKey = typeof opts?.expectedKey === "string" ? opts.expectedKey : null;
     const text = input.value.trim();
     if (!text) {
-      if (!fallback) input.focus();
+      if (mode === "manual") input.focus();
       return false;
     }
+    if (expectedText !== null && text !== expectedText) return false;
+    if (expectedKey !== null && `${fromSel.value}|${toSel.value}|${text}` !== expectedKey) return false;
     const a = app();
     if (!a?.StartAITranslate) return false;
     stopSpeaking();
-    clearTimeout(timer);
-    if (!fallback) seq++;
+    if (!isAuto) clearTimeout(timer);
+    if (mode === "manual") seq++;
     const mySeq = ++aiReqSeq;
     aiPendingSeq = mySeq;
-    aiFallbackMode = fallback;
-    aiFallbackKey = fallback ? (opts.fallbackKey || "") : "";
+    aiMode = mode;
+    aiFallbackKey = isFallback ? (opts.fallbackKey || "") : "";
+    aiFirstDeltaPending = isAuto;
+    aiAutoBaseline = isAuto ? out.textContent : "";
     activeAIGen = 0;
     const fromCode = fromSel.value;
     const toCode = toSel.value;
@@ -482,30 +583,54 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     const targetName = LANG_MAP.get(toCode)?.name || toCode;
     aiBtn.classList.remove("active");
     aiBtn.classList.add("loading");
-    status.textContent = fallback ? "Google limited → AI…" : "AI…";
+    status.textContent = isAuto ? "AI refining…" : isFallback ? "Google limited → AI…" : "AI…";
     try {
-      const gen = await a.StartAITranslate(text, fromCode, sourceName, toCode, targetName);
-      if (mySeq !== aiReqSeq || (expectedSeq !== null && expectedSeq !== seq)) {
-        Promise.resolve(a.CancelAITranslate?.()).catch(() => {});
+      const gen = await a.StartAITranslate(text, fromCode, sourceName, toCode, targetName, appSettings.aiTone);
+      if (
+        mySeq !== aiReqSeq ||
+        (expectedSeq !== null && expectedSeq !== seq) ||
+        (expectedText !== null && input.value.trim() !== expectedText) ||
+        (expectedKey !== null && `${fromSel.value}|${toSel.value}|${input.value.trim()}` !== expectedKey)
+      ) {
+        if (mySeq === aiReqSeq) {
+          aiPendingSeq = 0;
+          aiMode = "manual";
+          aiFallbackKey = "";
+          aiFirstDeltaPending = false;
+          aiAutoBaseline = "";
+          aiBtn.classList.remove("loading");
+          if (status.textContent === "AI refining…") status.textContent = "";
+        }
+        if (activeAIGen === 0 && aiPendingSeq === 0) {
+          Promise.resolve(a.CancelAITranslate?.()).catch(() => {});
+        }
         return false;
       }
-      aiPendingSeq = 0;
-      activeAIGen = gen;
+      if (aiPendingSeq === mySeq) {
+        aiPendingSeq = 0;
+        activeAIGen = gen;
+      }
       return true;
     } catch (err) {
       if (mySeq !== aiReqSeq || (expectedSeq !== null && expectedSeq !== seq)) return false;
       aiPendingSeq = 0;
-      aiFallbackMode = false;
+      aiMode = "manual";
       aiFallbackKey = "";
+      aiFirstDeltaPending = false;
+      aiAutoBaseline = "";
       aiBtn.classList.remove("loading");
       const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (isAuto) {
+        if (status.textContent === "AI refining…") status.textContent = "";
+        return false;
+      }
       if (msg.includes("NO_API_KEY")) {
-        if (fallback) return false;
+        if (isFallback) return false;
         status.textContent = "Set API key in Settings";
         openSettingsAndFocusKey();
         return false;
       }
-      if (fallback) return false;
+      if (isFallback) return false;
       status.textContent = "";
       paintOutput(msg || "AI translation failed", true, false);
       return false;
@@ -520,38 +645,62 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     }
     if (ev.gen !== activeAIGen) return;
     aiBtn.classList.add("loading");
-    status.textContent = aiFallbackMode ? "Google limited → AI…" : "AI…";
-    if (!ev.cached) paintOutput("", false, false);
+    status.textContent = aiMode === "auto" ? "AI refining…" : aiMode === "fallback" ? "Google limited → AI…" : "AI…";
+    if (!ev.cached && aiMode !== "auto") paintOutput("", false, false);
   });
   onEvt("ai-delta", (ev) => {
     if (!ev || ev.gen !== activeAIGen) return;
+    const delta = ev.text || "";
+    if (!delta) return;
+    if (aiFirstDeltaPending) {
+      aiFirstDeltaPending = false;
+      paintOutput(delta, false, false);
+      return;
+    }
     out.classList.remove("placeholder", "error");
-    out.textContent += ev.text || "";
+    out.textContent += delta;
   });
   onEvt("ai-replace", (ev) => {
     if (!ev || ev.gen !== activeAIGen) return;
-    paintOutput(ev.text || "", false, false);
+    const replacement = ev.text || "";
+    if (!replacement && aiMode === "auto") {
+      aiFirstDeltaPending = true;
+      return;
+    }
+    aiFirstDeltaPending = false;
+    paintOutput(replacement, false, false);
   });
   onEvt("ai-done", (ev) => {
     if (!ev || ev.gen !== activeAIGen) return;
     activeAIGen = 0;
-    const wasFallback = aiFallbackMode;
-    if (wasFallback && aiFallbackKey) lastKey = aiFallbackKey;
-    aiFallbackMode = false;
+    const mode = aiMode;
+    if (mode === "fallback" && aiFallbackKey) lastKey = aiFallbackKey;
+    aiMode = "manual";
     aiFallbackKey = "";
+    aiFirstDeltaPending = false;
+    aiAutoBaseline = "";
     paintOutput(ev.text || "", false, false);
     aiBtn.classList.remove("loading");
     aiBtn.classList.add("active");
-    const prefix = wasFallback ? "AI fallback" : "AI";
+    const prefix = mode === "fallback" ? "AI fallback" : "AI";
     status.textContent = ev.cached ? `${prefix} · cached` : `${prefix} · ${ev.ms}ms`;
   });
   onEvt("ai-error", (ev) => {
     if (!ev || ev.gen !== activeAIGen) return;
     activeAIGen = 0;
-    aiFallbackMode = false;
+    const wasAuto = aiMode === "auto";
+    const restoreAuto = wasAuto && !aiFirstDeltaPending && aiAutoBaseline;
+    const baseline = aiAutoBaseline;
+    aiMode = "manual";
     aiFallbackKey = "";
+    aiFirstDeltaPending = false;
+    aiAutoBaseline = "";
     aiBtn.classList.remove("loading");
     status.textContent = "";
+    if (wasAuto) {
+      if (restoreAuto) paintOutput(baseline, false, false);
+      return;
+    }
     paintOutput(ev.message || "AI translation failed", true, false);
   });
 
@@ -724,4 +873,5 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
 
   updateCount();
   updateSpellcheck();
+  if (appSettings.aiTrigger === "auto") loadAISettings();
 })();

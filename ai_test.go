@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -167,10 +168,68 @@ func TestStrayScriptAndEchoDetection(t *testing.T) {
 	}
 }
 
+func TestBuildAISystemPromptTones(t *testing.T) {
+	natural := buildAISystemPrompt("English", "Turkish", aiToneNatural)
+	casual := buildAISystemPrompt("English", "Turkish", aiToneCasual)
+	formal := buildAISystemPrompt("English", "Turkish", aiToneFormal)
+	literal := buildAISystemPrompt("English", "Turkish", aiToneLiteral)
+
+	cases := []struct {
+		name     string
+		prompt   string
+		mustHave []string
+	}{
+		{
+			name:     "natural",
+			prompt:   natural,
+			mustHave: []string{"naturally and idiomatically into Turkish", "source: English", "choose natural", "Output ONLY the translation"},
+		},
+		{
+			name:     "casual",
+			prompt:   casual,
+			mustHave: []string{"casual, conversational Turkish", "relaxed, friendly, everyday", `"sen"`, "Output ONLY the translation"},
+		},
+		{
+			name:     "formal",
+			prompt:   formal,
+			mustHave: []string{"formal, polished Turkish", "polite, professional register", `"siz"`, "avoiding slang", "Output ONLY the translation"},
+		},
+		{
+			name:     "literal",
+			prompt:   literal,
+			mustHave: []string{"closely and faithfully into Turkish", "original phrasing", "sentence structure", "literal rendering", "Output ONLY the translation"},
+		},
+	}
+
+	seen := make(map[string]string, len(cases))
+	for _, tc := range cases {
+		for _, sub := range tc.mustHave {
+			if !strings.Contains(tc.prompt, sub) {
+				t.Errorf("tone %q prompt missing %q:\n%s", tc.name, sub, tc.prompt)
+			}
+		}
+		if prev, dup := seen[tc.prompt]; dup {
+			t.Errorf("tone %q prompt collided with %q", tc.name, prev)
+		}
+		seen[tc.prompt] = tc.name
+	}
+
+	// Normalization & defaults.
+	if got := buildAISystemPrompt("Detect language", "", ""); got != buildAISystemPrompt("auto-detect", "Turkish", aiToneNatural) {
+		t.Fatalf("expected empty/Detect language defaults to match natural Turkish prompt")
+	}
+	if got := buildAISystemPrompt("English", "Turkish", "unknown-tone"); got != natural {
+		t.Fatalf("expected unknown tone to normalize to natural")
+	}
+	if got := buildAISystemPrompt("English", "Turkish", "  FORMAL "); got != formal {
+		t.Fatalf("expected whitespace/case-insensitive formal tone to normalize to formal")
+	}
+}
+
 func TestAILRUCacheHit(t *testing.T) {
 	cache := newLRUCache[aiCacheKey, string](8, 64*1024)
-	k1 := aiCacheKey{provider: aiProviderAIStudio, model: "gemini-3.1-flash-lite", from: "en", to: "tr", text: "Break a leg!"}
-	k2 := aiCacheKey{provider: aiProviderGroq, model: "openai/gpt-oss-120b", from: "en", to: "tr", text: "Break a leg!"}
+	k1 := aiCacheKey{provider: aiProviderAIStudio, model: "gemini-3.1-flash-lite", from: "en", to: "tr", tone: aiToneNatural, text: "Break a leg!"}
+	k2 := aiCacheKey{provider: aiProviderGroq, model: "openai/gpt-oss-120b", from: "en", to: "tr", tone: aiToneNatural, text: "Break a leg!"}
 
 	if _, ok := cache.get(k1); ok {
 		t.Fatalf("expected cache miss before put")
@@ -183,5 +242,45 @@ func TestAILRUCacheHit(t *testing.T) {
 	}
 	if _, ok := cache.get(k2); ok {
 		t.Fatalf("expected cache miss for different provider/model key")
+	}
+}
+
+func TestAILRUCacheSeparatesByTone(t *testing.T) {
+	cache := newLRUCache[aiCacheKey, string](8, 64*1024)
+	base := aiCacheKey{provider: aiProviderAIStudio, model: "gemini-3.1-flash-lite", from: "en", to: "tr", text: "Can you help me?"}
+
+	entries := map[string]string{
+		aiToneNatural: "Bana yardım edebilir misin?",
+		aiToneCasual:  "Bana bir el atar mısın?",
+		aiToneFormal:  "Bana yardımcı olabilir misiniz?",
+		aiToneLiteral: "Bana yardım edebilir misin?",
+	}
+
+	kNatural := base
+	kNatural.tone = aiToneNatural
+	cache.put(kNatural, entries[aiToneNatural], 64)
+
+	// Switching tone before populating must miss rather than returning the natural cached entry.
+	for _, tone := range []string{aiToneCasual, aiToneFormal, aiToneLiteral} {
+		k := base
+		k.tone = tone
+		if got, ok := cache.get(k); ok {
+			t.Fatalf("expected cache miss for tone %q, got stale %q", tone, got)
+		}
+	}
+
+	// Populate all tones and verify each resolves to its own entry.
+	for tone, val := range entries {
+		k := base
+		k.tone = tone
+		cache.put(k, val, 64)
+	}
+	for tone, want := range entries {
+		k := base
+		k.tone = tone
+		got, ok := cache.get(k)
+		if !ok || got != want {
+			t.Fatalf("tone %q: expected %q (ok=true), got %q (ok=%v)", tone, want, got, ok)
+		}
 	}
 }

@@ -113,15 +113,15 @@ body {
   overflow-y: auto; overflow-x: hidden; padding: 6px;
   scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent;
 }
-.dd-items::-webkit-scrollbar, textarea::-webkit-scrollbar, #out::-webkit-scrollbar { width: 10px; }
-.dd-items::-webkit-scrollbar-thumb, textarea::-webkit-scrollbar-thumb, #out::-webkit-scrollbar-thumb {
+.dd-items::-webkit-scrollbar, textarea::-webkit-scrollbar, #out::-webkit-scrollbar, #settingsBody::-webkit-scrollbar { width: 10px; }
+.dd-items::-webkit-scrollbar-thumb, textarea::-webkit-scrollbar-thumb, #out::-webkit-scrollbar-thumb, #settingsBody::-webkit-scrollbar-thumb {
   background-color: var(--thumb); border-radius: 8px; border: 3px solid transparent;
   background-clip: content-box; min-height: 40px;
 }
-.dd-items::-webkit-scrollbar-thumb:hover, textarea::-webkit-scrollbar-thumb:hover, #out::-webkit-scrollbar-thumb:hover { background-color: var(--thumb-hover); }
-.dd-items::-webkit-scrollbar-thumb:active, textarea::-webkit-scrollbar-thumb:active, #out::-webkit-scrollbar-thumb:active { background-color: var(--thumb-active); }
-.dd-items::-webkit-scrollbar-track, textarea::-webkit-scrollbar-track, #out::-webkit-scrollbar-track,
-.dd-items::-webkit-scrollbar-corner, textarea::-webkit-scrollbar-corner, #out::-webkit-scrollbar-corner { background: transparent; }
+.dd-items::-webkit-scrollbar-thumb:hover, textarea::-webkit-scrollbar-thumb:hover, #out::-webkit-scrollbar-thumb:hover, #settingsBody::-webkit-scrollbar-thumb:hover { background-color: var(--thumb-hover); }
+.dd-items::-webkit-scrollbar-thumb:active, textarea::-webkit-scrollbar-thumb:active, #out::-webkit-scrollbar-thumb:active, #settingsBody::-webkit-scrollbar-thumb:active { background-color: var(--thumb-active); }
+.dd-items::-webkit-scrollbar-track, textarea::-webkit-scrollbar-track, #out::-webkit-scrollbar-track, #settingsBody::-webkit-scrollbar-track,
+.dd-items::-webkit-scrollbar-corner, textarea::-webkit-scrollbar-corner, #out::-webkit-scrollbar-corner, #settingsBody::-webkit-scrollbar-corner { background: transparent; }
 .dd-search {
   width: 100%; border: 1px solid var(--input-border); outline: none; background: var(--input-bg);
   color: var(--text); font-size: 13px; border-radius: 9px; padding: 8px 10px; margin: 0;
@@ -180,13 +180,13 @@ textarea { border: none; outline: none; resize: none; background: transparent; c
   padding: 14px 16px 12px; border-bottom: 1px solid var(--border-soft); font-size: 15px; font-weight: 600;
 }
 #settingsBody {
-  padding: 16px; color: var(--text-dim); font-size: 13px;
-  max-height: calc(100vh - 96px); overflow-y: auto; scrollbar-width: thin;
-  scrollbar-color: rgba(255,255,255,.25) transparent;
+  padding: 14px 10px 16px 16px; color: var(--text-dim); font-size: 13px;
+  max-height: calc(100vh - 96px); overflow-y: auto; scrollbar-gutter: stable;
+  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent;
 }
-.set-label { margin: 14px 0 7px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-faint); }
+.set-label { margin: 12px 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-faint); }
 .set-label:first-child { margin-top: 0; }
-.set-divider { height: 1px; background: var(--border-soft); margin: 16px 0 14px; }
+.set-divider { height: 1px; background: var(--border-soft); margin: 14px 0 12px; }
 .set-input {
   width: 100%; border: 1px solid var(--input-border); outline: none; background: var(--input-bg);
   color: var(--text); font-size: 13px; border-radius: 9px; padding: 8px 10px;
@@ -203,7 +203,7 @@ textarea { border: none; outline: none; resize: none; background: transparent; c
 .seg { display: flex; gap: 6px; }
 .seg-btn {
   border: 1px solid var(--input-border); background: var(--input-bg); color: var(--text-dim);
-  font-size: 13px; padding: 7px 0; flex: 1; border-radius: 9px; cursor: pointer;
+  font-size: 13px; padding: 7px 6px; flex: 1; border-radius: 9px; cursor: pointer; white-space: nowrap;
 }
 .seg-btn:hover { color: var(--text); border-color: var(--accent); }
 .seg-btn.selected, .theme-opt.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
