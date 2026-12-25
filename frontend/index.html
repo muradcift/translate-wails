@@ -62,8 +62,14 @@
           <div class="set-divider"></div>
           <div class="set-label">AI Provider</div>
           <div id="aiProviderSeg" class="seg"></div>
+          <div id="aiBaseURLGroup" hidden>
+            <div class="set-label">Base URL</div>
+            <input id="aiBaseURLInput" class="set-input" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434/v1" />
+            <div id="aiBaseURLErr" class="set-err" hidden></div>
+          </div>
           <div class="set-label">Model</div>
           <input id="aiModelInput" class="set-input" type="text" autocomplete="off" spellcheck="false" placeholder="Model name" />
+          <div id="aiModelPresets" class="preset-chips"></div>
           <div class="set-label">API Key</div>
           <div class="set-key-row">
             <input id="aiKeyInput" class="set-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key…" />

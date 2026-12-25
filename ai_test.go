@@ -1,8 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +31,12 @@ func TestAIConfigRoundtrip(t *testing.T) {
 	if def.Providers[aiProviderGroq].Model != "openai/gpt-oss-120b" {
 		t.Fatalf("unexpected default groq model: %q", def.Providers[aiProviderGroq].Model)
 	}
+	if def.Providers[aiProviderCustom].Model != "translategemma:12b" {
+		t.Fatalf("unexpected default custom model: %q", def.Providers[aiProviderCustom].Model)
+	}
+	if def.Providers[aiProviderCustom].BaseURL != aiDefaultCustomBaseURL {
+		t.Fatalf("unexpected default custom baseURL: %q", def.Providers[aiProviderCustom].BaseURL)
+	}
 
 	// Save custom per-provider keys & models and ensure switching doesn't drop others.
 	cfg := defaultAIConfig()
@@ -31,6 +44,7 @@ func TestAIConfigRoundtrip(t *testing.T) {
 	cfg.Providers[aiProviderAIStudio] = aiProviderConfig{Model: "gemini-2.5-flash", APIKey: "gem-key-1234"}
 	cfg.Providers[aiProviderOpenRouter] = aiProviderConfig{Model: "custom/model", APIKey: "or-key-5678"}
 	cfg.Providers[aiProviderGroq] = aiProviderConfig{Model: "", APIKey: "groq-key-9999"} // blank model normalizes to default
+	cfg.Providers[aiProviderCustom] = aiProviderConfig{Model: "gemma4:26b", BaseURL: "http://127.0.0.1:8080/v1/"}
 
 	if err := saveAIConfigTo(path, cfg); err != nil {
 		t.Fatalf("saveAIConfigTo failed: %v", err)
@@ -52,10 +66,22 @@ func TestAIConfigRoundtrip(t *testing.T) {
 	if got.Providers[aiProviderGroq].APIKey != "groq-key-9999" || got.Providers[aiProviderGroq].Model != "openai/gpt-oss-120b" {
 		t.Fatalf("groq config mismatch: %+v", got.Providers[aiProviderGroq])
 	}
+	if got.Providers[aiProviderCustom].Model != "gemma4:26b" || got.Providers[aiProviderCustom].BaseURL != "http://127.0.0.1:8080/v1" || got.Providers[aiProviderCustom].APIKey != "" {
+		t.Fatalf("custom config mismatch: %+v", got.Providers[aiProviderCustom])
+	}
 
-	// Settings view masks raw keys.
+	// Settings view masks raw keys and exposes custom baseURL.
 	view := buildAISettingsView(got)
 	for _, p := range view.Providers {
+		if p.ID == aiProviderCustom {
+			if p.HasKey || p.KeyMask != "" {
+				t.Fatalf("expected custom keyless status, got HasKey=%v KeyMask=%q", p.HasKey, p.KeyMask)
+			}
+			if p.BaseURL != "http://127.0.0.1:8080/v1" || p.DefaultBaseURL != aiDefaultCustomBaseURL {
+				t.Fatalf("unexpected custom baseURL fields: %+v", p)
+			}
+			continue
+		}
 		if !p.HasKey {
 			t.Fatalf("expected provider %s HasKey=true", p.ID)
 		}
@@ -171,11 +197,14 @@ func TestAILRUCacheHit(t *testing.T) {
 	cache := newLRUCache[aiCacheKey, string](8, 64*1024)
 	k1 := aiCacheKey{provider: aiProviderAIStudio, model: "gemini-3.1-flash-lite", from: "en", to: "tr", text: "Break a leg!"}
 	k2 := aiCacheKey{provider: aiProviderGroq, model: "openai/gpt-oss-120b", from: "en", to: "tr", text: "Break a leg!"}
+	k3 := aiCacheKey{provider: aiProviderCustom, baseURL: "http://localhost:11434/v1", model: "translategemma:12b", from: "en", to: "tr", text: "Break a leg!"}
+	k4 := aiCacheKey{provider: aiProviderCustom, baseURL: "http://localhost:8080/v1", model: "translategemma:12b", from: "en", to: "tr", text: "Break a leg!"}
 
 	if _, ok := cache.get(k1); ok {
 		t.Fatalf("expected cache miss before put")
 	}
 	cache.put(k1, "Bol şans!", 64)
+	cache.put(k3, "İyi şanslar!", 64)
 
 	got, ok := cache.get(k1)
 	if !ok || got != "Bol şans!" {
@@ -183,5 +212,327 @@ func TestAILRUCacheHit(t *testing.T) {
 	}
 	if _, ok := cache.get(k2); ok {
 		t.Fatalf("expected cache miss for different provider/model key")
+	}
+	if _, ok := cache.get(k4); ok {
+		t.Fatalf("expected cache miss for different custom baseURL")
+	}
+}
+
+func TestAIConfigBackwardsCompat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacyJSON := `{
+  "activeProvider": "groq",
+  "providers": {
+    "aistudio": {"model": "gemini-2.5-flash-lite", "apiKey": "legacy-gem"},
+    "openrouter": {"model": "google/gemini-3.1-flash-lite", "apiKey": "legacy-or"},
+    "groq": {"model": "qwen/qwen3.8-27b", "apiKey": "legacy-groq"}
+  }
+}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy config failed: %v", err)
+	}
+
+	got := loadAIConfigFrom(path)
+	if got.ActiveProvider != aiProviderGroq {
+		t.Fatalf("expected activeProvider %q, got %q", aiProviderGroq, got.ActiveProvider)
+	}
+	if got.Providers[aiProviderAIStudio].APIKey != "legacy-gem" || got.Providers[aiProviderAIStudio].Model != "gemini-2.5-flash-lite" {
+		t.Fatalf("legacy aistudio lost: %+v", got.Providers[aiProviderAIStudio])
+	}
+	if got.Providers[aiProviderOpenRouter].APIKey != "legacy-or" || got.Providers[aiProviderOpenRouter].Model != "google/gemini-3.1-flash-lite" {
+		t.Fatalf("legacy openrouter lost: %+v", got.Providers[aiProviderOpenRouter])
+	}
+	if got.Providers[aiProviderGroq].APIKey != "legacy-groq" || got.Providers[aiProviderGroq].Model != "qwen/qwen3.8-27b" {
+		t.Fatalf("legacy groq lost: %+v", got.Providers[aiProviderGroq])
+	}
+	custom := got.Providers[aiProviderCustom]
+	if custom.Model != "translategemma:12b" || custom.BaseURL != aiDefaultCustomBaseURL || custom.APIKey != "" {
+		t.Fatalf("expected default custom provider hydrated, got %+v", custom)
+	}
+}
+
+func TestCustomURLNormalization(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"http://localhost:11434/v1", "http://localhost:11434/v1/chat/completions", false},
+		{"http://localhost:11434/v1/", "http://localhost:11434/v1/chat/completions", false},
+		{"  http://localhost:11434/v1///  ", "http://localhost:11434/v1/chat/completions", false},
+		{"http://localhost:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions", false},
+		{"http://localhost:11434/v1/chat/completions/", "http://localhost:11434/v1/chat/completions", false},
+		{"https://api.z.ai/v1/CHAT/COMPLETIONS/", "https://api.z.ai/v1/CHAT/COMPLETIONS", false},
+		{"https://api.cloudflare.com/client/v4/accounts/abc/ai/v1", "https://api.cloudflare.com/client/v4/accounts/abc/ai/v1/chat/completions", false},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080/chat/completions", false},
+		{"http://[::1]:11434/v1/", "http://[::1]:11434/v1/chat/completions", false},
+		{"https://gateway.example.com/v1/?api-version=2024-06-01", "https://gateway.example.com/v1/chat/completions?api-version=2024-06-01", false},
+		{"", "", true},
+		{"localhost:11434/v1", "", true},
+		{"ftp://localhost:11434/v1", "", true},
+		{"http://", "", true},
+	}
+	for _, tc := range cases {
+		got, err := resolveOpenAIChatEndpoint(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("resolveOpenAIChatEndpoint(%q) = %q, expected error", tc.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("resolveOpenAIChatEndpoint(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("resolveOpenAIChatEndpoint(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestLoopbackAndAPIKeyRequirement(t *testing.T) {
+	cases := []struct {
+		url      string
+		loopback bool
+	}{
+		{"http://localhost:11434/v1", true},
+		{"http://LOCALHOST:8080/v1", true},
+		{"http://localhost.:11434/v1", true},
+		{"http://127.0.0.1:11434/v1", true},
+		{"http://127.0.0.2:8080/v1", true},
+		{"http://[::1]:11434/v1", true},
+		{"http://[::ffff:127.0.0.1]:11434/v1", true},
+		{"https://127.0.0.1/v1", true},
+		{"http://2130706433:11434/v1", false},
+		{"https://api.cloudflare.com/client/v4/accounts/x/ai/v1", false},
+		{"https://api.z.ai/api/paas/v4", false},
+		{"http://localhost.evil.com/v1", false},
+		{"http://localhost@evil.com/v1", false},
+		{"http://192.168.1.10:11434/v1", false},
+		{"http://0.0.0.0:11434/v1", false},
+		{"file:///localhost/v1", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isLoopbackURL(tc.url); got != tc.loopback {
+			t.Errorf("isLoopbackURL(%q) = %v, want %v", tc.url, got, tc.loopback)
+		}
+		wantCustomReq := !tc.loopback
+		if got := requiresAPIKey(aiProviderCustom, tc.url); got != wantCustomReq {
+			t.Errorf("requiresAPIKey(custom, %q) = %v, want %v", tc.url, got, wantCustomReq)
+		}
+		if !requiresAPIKey(aiProviderOpenRouter, tc.url) {
+			t.Errorf("requiresAPIKey(openrouter, %q) must always be true", tc.url)
+		}
+	}
+}
+
+func TestCustomOpenAICompatStreamAuthHeader(t *testing.T) {
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Merhaba\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\" dünya\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	// Keyless loopback call: no Authorization header sent, trailing slash normalized.
+	out, err := streamOpenAICompat(context.Background(), aiProviderCustom, srv.URL+"/v1/", "translategemma:12b", "", "sys", "Hello world", nil)
+	if err != nil {
+		t.Fatalf("keyless custom stream failed: %v", err)
+	}
+	if out != "Merhaba dünya" {
+		t.Fatalf("unexpected stream output: %q", out)
+	}
+	if gotPath != "/v1/chat/completions" {
+		t.Fatalf("unexpected request path: %q", gotPath)
+	}
+	if gotAuth != "" {
+		t.Fatalf("expected empty Authorization header for keyless request, got %q", gotAuth)
+	}
+
+	// Authenticated call with full /chat/completions URL: Bearer header sent, path not duplicated.
+	out, err = streamOpenAICompat(context.Background(), aiProviderCustom, srv.URL+"/v1/chat/completions", "translategemma:12b", "my-secret-key", "sys", "Hello world", nil)
+	if err != nil {
+		t.Fatalf("authenticated custom stream failed: %v", err)
+	}
+	if out != "Merhaba dünya" {
+		t.Fatalf("unexpected stream output: %q", out)
+	}
+	if gotPath != "/v1/chat/completions" {
+		t.Fatalf("unexpected request path with explicit suffix: %q", gotPath)
+	}
+	if gotAuth != "Bearer my-secret-key" {
+		t.Fatalf("expected Bearer auth header, got %q", gotAuth)
+	}
+}
+
+func TestStartAITranslateLoopbackKeylessVsRemote(t *testing.T) {
+	aiState.mu.Lock()
+	prevLoaded := aiState.loaded
+	prevCfg := aiState.cfg
+	prevCancel := aiState.cancel
+	aiState.mu.Unlock()
+	t.Cleanup(func() {
+		(&App{}).CancelAITranslate()
+		aiState.mu.Lock()
+		aiState.loaded = prevLoaded
+		aiState.cfg = prevCfg
+		aiState.cancel = prevCancel
+		aiState.mu.Unlock()
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Tamam\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	app := &App{}
+
+	// Remote custom URL without API key -> NO_API_KEY.
+	cfg := defaultAIConfig()
+	cfg.ActiveProvider = aiProviderCustom
+	cfg.Providers[aiProviderCustom] = aiProviderConfig{
+		Model:   "translategemma:12b",
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "",
+	}
+	aiState.mu.Lock()
+	aiState.loaded = true
+	aiState.cfg = cfg
+	aiState.mu.Unlock()
+
+	if _, err := app.StartAITranslate("Hello", "en", "English", "tr", "Turkish"); err == nil || !strings.Contains(err.Error(), "NO_API_KEY") {
+		t.Fatalf("expected NO_API_KEY for remote custom URL without key, got %v", err)
+	}
+
+	// Loopback custom URL without API key -> allowed.
+	cfg.Providers[aiProviderCustom] = aiProviderConfig{
+		Model:   "translategemma:12b",
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "",
+	}
+	aiState.mu.Lock()
+	aiState.cfg = cfg
+	aiState.mu.Unlock()
+
+	gen, err := app.StartAITranslate("Hello", "en", "English", "tr", "Turkish")
+	if err != nil || gen == 0 {
+		t.Fatalf("expected loopback custom keyless start to succeed, got gen=%d err=%v", gen, err)
+	}
+	app.CancelAITranslate()
+}
+
+func TestAIPresetModelsMetadata(t *testing.T) {
+	view := buildAISettingsView(defaultAIConfig())
+	wantOrder := []string{aiProviderAIStudio, aiProviderOpenRouter, aiProviderGroq, aiProviderCustom}
+	if len(view.Providers) != len(wantOrder) {
+		t.Fatalf("expected %d providers, got %d", len(wantOrder), len(view.Providers))
+	}
+
+	wantPresets := map[string][]string{
+		aiProviderAIStudio:   {"gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"},
+		aiProviderOpenRouter: {"mistralai/mistral-small-2603", "google/gemini-3.1-flash-lite", "openai/gpt-5.4-nano", "anthropic/claude-haiku-5.5"},
+		aiProviderGroq:       {"openai/gpt-oss-120b", "qwen/qwen3.8-27b"},
+		aiProviderCustom:     {"translategemma:12b", "qwen-mt-lumen", "hy-mt2:7b", "gemma4:26b"},
+	}
+
+	for i, p := range view.Providers {
+		if p.ID != wantOrder[i] {
+			t.Fatalf("provider[%d] ID = %q, want %q", i, p.ID, wantOrder[i])
+		}
+		if !reflect.DeepEqual(p.PresetModels, wantPresets[p.ID]) {
+			t.Fatalf("provider %s PresetModels = %v, want %v", p.ID, p.PresetModels, wantPresets[p.ID])
+		}
+	}
+
+	// Mutating returned slice must not affect subsequent calls.
+	view.Providers[0].PresetModels[0] = "mutated"
+	view2 := buildAISettingsView(defaultAIConfig())
+	if view2.Providers[0].PresetModels[0] != "gemini-3.1-flash-lite" {
+		t.Fatalf("presetModels slice was mutated through view: %v", view2.Providers[0].PresetModels)
+	}
+}
+
+func TestSaveAIProviderCustomAndPreservation(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("AppData", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	aiState.mu.Lock()
+	prevLoaded := aiState.loaded
+	prevCfg := aiState.cfg
+	aiState.loaded = false
+	aiState.cfg = defaultAIConfig()
+	aiState.mu.Unlock()
+	t.Cleanup(func() {
+		aiState.mu.Lock()
+		aiState.loaded = prevLoaded
+		aiState.cfg = prevCfg
+		aiState.mu.Unlock()
+	})
+
+	app := &App{}
+
+	// Save custom model, key, and trailing-slash baseURL.
+	view, err := app.SaveAIProvider(aiProviderCustom, "qwen-mt-lumen", "custom-key-9876", "https://api.z.ai/v1/")
+	if err != nil {
+		t.Fatalf("SaveAIProvider custom failed: %v", err)
+	}
+	var custom AIProviderStatus
+	for _, p := range view.Providers {
+		if p.ID == aiProviderCustom {
+			custom = p
+		}
+	}
+	if custom.Model != "qwen-mt-lumen" || custom.BaseURL != "https://api.z.ai/v1" || !custom.HasKey || custom.KeyMask != "••••9876" {
+		t.Fatalf("unexpected custom provider state after save: %+v", custom)
+	}
+
+	// Invalid baseURL is rejected and does NOT mutate stored config.
+	if _, err := app.SaveAIProvider(aiProviderCustom, "hy-mt2:7b", "", "not-a-valid-url"); err == nil {
+		t.Fatalf("expected error for invalid custom baseURL")
+	}
+	afterErr := app.GetAISettings()
+	for _, p := range afterErr.Providers {
+		if p.ID == aiProviderCustom && (p.Model != "qwen-mt-lumen" || p.BaseURL != "https://api.z.ai/v1" || !p.HasKey) {
+			t.Fatalf("failed SaveAIProvider mutated state: %+v", p)
+		}
+	}
+
+	// Empty baseURL resets to defaultBaseURL while empty apiKey preserves existing key.
+	view, err = app.SaveAIProvider(aiProviderCustom, "gemma4:26b", "", "")
+	if err != nil {
+		t.Fatalf("SaveAIProvider reset baseURL failed: %v", err)
+	}
+	for _, p := range view.Providers {
+		if p.ID == aiProviderCustom {
+			if p.BaseURL != aiDefaultCustomBaseURL || p.Model != "gemma4:26b" || !p.HasKey {
+				t.Fatalf("unexpected custom provider after reset: %+v", p)
+			}
+		}
+	}
+}
+
+func TestBuildOpenAICompatPayloadCustom(t *testing.T) {
+	raw, err := buildOpenAICompatPayload(aiProviderCustom, "qwen-mt-lumen", "sys", "Hello")
+	if err != nil {
+		t.Fatalf("buildOpenAICompatPayload failed: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("invalid JSON payload: %v", err)
+	}
+	if _, hasProvider := obj["provider"]; hasProvider {
+		t.Fatalf("custom payload must not inject OpenRouter provider field: %s", string(raw))
+	}
+	if _, hasReasoning := obj["reasoning_effort"]; hasReasoning {
+		t.Fatalf("custom payload must not inject Groq reasoning_effort field: %s", string(raw))
 	}
 }
