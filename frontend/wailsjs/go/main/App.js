@@ -18,8 +18,8 @@ export function GetAISettings() {
   return window['go']['main']['App']['GetAISettings']();
 }
 
-export function SaveAIProvider(arg1, arg2, arg3) {
-  return window['go']['main']['App']['SaveAIProvider'](arg1, arg2, arg3);
+export function SaveAIProvider(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SaveAIProvider'](arg1, arg2, arg3, arg4);
 }
 
 export function SetAIProvider(arg1) {

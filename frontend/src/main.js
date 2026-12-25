@@ -322,23 +322,140 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
 
   // ---- Lazy settings panel (built once on first Win+, open) ----
   let settingsBuilt = false, segBtns = [], themeBtns = [];
-  let aiSettings = null, aiSegBtns = [], aiModelInput = null, aiKeyInput = null, aiKeyClear = null;
+  let aiSettings = null, aiSegBtns = [], aiPresetBtns = [], aiPresetProvider = "";
+  let aiBaseURLGroup = null, aiBaseURLInput = null, aiBaseURLErr = null;
+  let aiModelInput = null, aiModelPresets = null, aiKeyInput = null, aiKeyClear = null;
+  let aiSaveSeq = 0, aiPendingSave = null;
+
+  function isLoopbackBaseURL(raw) {
+    try {
+      const u = new URL((raw || "").trim());
+      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+      const h = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+      return (
+        h === "localhost" ||
+        h === "::1" ||
+        /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(h) ||
+        /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(h)
+      );
+    } catch {
+      return false;
+    }
+  }
+  function setBaseURLError(msg) {
+    if (!aiBaseURLErr || !aiBaseURLInput) return;
+    aiBaseURLErr.textContent = msg || "";
+    aiBaseURLErr.hidden = !msg;
+    aiBaseURLInput.classList.toggle("invalid", Boolean(msg));
+  }
+  function syncPresetChipSelection(model) {
+    const val = (model || "").trim();
+    for (const [b, m] of aiPresetBtns) b.classList.toggle("selected", m === val);
+  }
+  function syncKeyPlaceholder(active, baseURLOverride) {
+    if (!aiKeyInput || !active) return;
+    if (active.hasKey) {
+      aiKeyInput.placeholder = `Saved (${active.keyMask})`;
+      return;
+    }
+    const base = baseURLOverride !== undefined ? baseURLOverride : (active.baseURL || active.defaultBaseURL || "");
+    aiKeyInput.placeholder = active.id === "custom" && isLoopbackBaseURL(base)
+      ? "Optional for local loopback…"
+      : "Paste API key…";
+  }
+  function renderAIModelPresets(active) {
+    if (!aiModelPresets || !active) return;
+    if (aiPresetProvider !== active.id) {
+      aiPresetProvider = active.id;
+      aiModelPresets.innerHTML = "";
+      aiPresetBtns = [];
+      const presets = Array.isArray(active.presetModels) ? active.presetModels : [];
+      for (const m of presets) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "preset-chip";
+        b.textContent = m;
+        b.title = m;
+        b.addEventListener("mousedown", (e) => e.preventDefault());
+        b.addEventListener("click", () => {
+          if (!aiModelInput) return;
+          aiModelInput.value = m;
+          syncPresetChipSelection(m);
+          saveAIProvider(false);
+        });
+        aiModelPresets.appendChild(b);
+        aiPresetBtns.push([b, m]);
+      }
+    }
+    syncPresetChipSelection(document.activeElement === aiModelInput ? aiModelInput.value : (active.model || active.defaultModel));
+  }
+  function saveAIProvider(withKey) {
+    if (!aiSettings) return Promise.resolve();
+    const provider = aiSettings.activeProvider;
+    const active = aiSettings.providers.find((p) => p.id === provider);
+    const isCustom = provider === "custom";
+    const key = withKey ? aiKeyInput.value.trim() : "";
+    if (withKey && !key) return Promise.resolve();
+    const model = aiModelInput.value.trim();
+    const baseURL = isCustom ? aiBaseURLInput.value.trim() : "";
+    if (!withKey && active && aiBaseURLErr?.hidden) {
+      const savedModel = active.model || active.defaultModel || "";
+      const effModel = model || active.defaultModel || "";
+      const savedBase = (active.baseURL || active.defaultBaseURL || "").replace(/\/+$/, "");
+      const effBase = (baseURL || active.defaultBaseURL || "").replace(/\/+$/, "");
+      if (effModel === savedModel && (!isCustom || effBase === savedBase)) {
+        return Promise.resolve();
+      }
+    }
+    const mySeq = ++aiSaveSeq;
+    const p = (async () => {
+      try {
+        const next = await app()?.SaveAIProvider(provider, model, key, baseURL);
+        if (mySeq !== aiSaveSeq || !next) return;
+        aiSettings = next;
+        if (withKey) aiKeyInput.value = "";
+        setBaseURLError("");
+        syncAISettingsUI();
+      } catch (err) {
+        if (mySeq !== aiSaveSeq) return;
+        const msg = err instanceof Error ? err.message : String(err ?? "");
+        if (isCustom && /base URL/i.test(msg)) setBaseURLError(msg);
+      }
+    })();
+    aiPendingSave = p;
+    p.finally(() => { if (aiPendingSave === p) aiPendingSave = null; });
+    return p;
+  }
   function syncAISettingsUI() {
     if (!settingsBuilt || !aiSettings) return;
     for (const [b, id] of aiSegBtns) b.classList.toggle("selected", aiSettings.activeProvider === id);
     const active = aiSettings.providers.find((p) => p.id === aiSettings.activeProvider) || aiSettings.providers[0];
     if (!active) return;
+    const isCustom = active.id === "custom";
+    aiBaseURLGroup.hidden = !isCustom;
+    if (isCustom) {
+      if (document.activeElement !== aiBaseURLInput) {
+        aiBaseURLInput.value = active.baseURL || active.defaultBaseURL || "";
+      }
+      aiBaseURLInput.placeholder = active.defaultBaseURL || "http://localhost:11434/v1";
+    } else {
+      setBaseURLError("");
+    }
     if (document.activeElement !== aiModelInput) aiModelInput.value = active.model || active.defaultModel;
     aiModelInput.placeholder = active.defaultModel;
+    renderAIModelPresets(active);
     if (document.activeElement !== aiKeyInput) aiKeyInput.value = "";
-    aiKeyInput.placeholder = active.hasKey ? `Saved (${active.keyMask})` : "Paste API key…";
+    syncKeyPlaceholder(active, isCustom && document.activeElement === aiBaseURLInput ? aiBaseURLInput.value : undefined);
     aiKeyClear.hidden = !active.hasKey;
   }
   async function loadAISettings() {
     const a = app();
     if (!a?.GetAISettings) return;
+    const mySeq = ++aiSaveSeq;
     try {
-      aiSettings = await a.GetAISettings();
+      const next = await a.GetAISettings();
+      if (mySeq !== aiSaveSeq || !next) return;
+      aiSettings = next;
       ensureAIProviderBtns();
       syncAISettingsUI();
     } catch {}
@@ -348,12 +465,18 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     const seg = $("aiProviderSeg");
     for (const p of aiSettings.providers) {
       const b = document.createElement("button");
+      b.type = "button";
       b.className = "seg-btn";
       b.textContent = p.label;
       b.addEventListener("click", async () => {
         try {
-          aiSettings = await app()?.SetAIProvider(p.id);
+          if (aiPendingSave) await aiPendingSave;
+          const mySeq = ++aiSaveSeq;
+          const next = await app()?.SetAIProvider(p.id);
+          if (mySeq !== aiSaveSeq || !next) return;
+          aiSettings = next;
           if (aiKeyInput) aiKeyInput.value = "";
+          setBaseURLError("");
           syncAISettingsUI();
         } catch {}
       });
@@ -372,6 +495,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     const seg = $("debounceSeg");
     for (const ms of DEBOUNCE_OPTS) {
       const b = document.createElement("button");
+      b.type = "button";
       b.className = "seg-btn";
       b.textContent = `${ms} ms`;
       b.addEventListener("click", () => {
@@ -385,6 +509,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     const grid = $("themeGrid");
     for (const [id, name, c0, c1, c2] of THEMES) {
       const b = document.createElement("button");
+      b.type = "button";
       b.className = "theme-opt";
       b.innerHTML = `<span class="swatch"><i style="background:${c0}"></i><i style="background:${c1}"></i><i style="background:${c2}"></i></span><span>${name}</span>`;
       b.addEventListener("click", () => {
@@ -396,27 +521,39 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       grid.appendChild(b);
       themeBtns.push([b, id]);
     }
+    aiBaseURLGroup = $("aiBaseURLGroup");
+    aiBaseURLInput = $("aiBaseURLInput");
+    aiBaseURLErr = $("aiBaseURLErr");
     aiModelInput = $("aiModelInput");
+    aiModelPresets = $("aiModelPresets");
     aiKeyInput = $("aiKeyInput");
     aiKeyClear = $("aiKeyClear");
-    const saveAI = async (withKey) => {
-      if (!aiSettings) return;
-      const key = withKey ? aiKeyInput.value.trim() : "";
-      if (withKey && !key) return;
-      try {
-        aiSettings = await app()?.SaveAIProvider(aiSettings.activeProvider, aiModelInput.value.trim(), key);
-        if (withKey) aiKeyInput.value = "";
-        syncAISettingsUI();
-      } catch {}
+    const onEnterSave = (withKey) => (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveAIProvider(withKey);
+      }
     };
-    aiModelInput.addEventListener("change", () => saveAI(false));
-    aiModelInput.addEventListener("blur", () => saveAI(false));
-    aiKeyInput.addEventListener("change", () => saveAI(true));
-    aiKeyInput.addEventListener("blur", () => saveAI(true));
+    aiBaseURLInput.addEventListener("input", () => {
+      setBaseURLError("");
+      const active = aiSettings?.providers?.find((p) => p.id === aiSettings.activeProvider);
+      if (active) syncKeyPlaceholder(active, aiBaseURLInput.value);
+    });
+    aiBaseURLInput.addEventListener("keydown", onEnterSave(false));
+    aiBaseURLInput.addEventListener("blur", () => saveAIProvider(false));
+    aiModelInput.addEventListener("input", () => syncPresetChipSelection(aiModelInput.value));
+    aiModelInput.addEventListener("keydown", onEnterSave(false));
+    aiModelInput.addEventListener("blur", () => saveAIProvider(false));
+    aiKeyInput.addEventListener("keydown", onEnterSave(true));
+    aiKeyInput.addEventListener("blur", () => saveAIProvider(true));
     aiKeyClear.addEventListener("click", async () => {
       if (!aiSettings) return;
       try {
-        aiSettings = await app()?.ClearAIKey(aiSettings.activeProvider);
+        if (aiPendingSave) await aiPendingSave;
+        const mySeq = ++aiSaveSeq;
+        const next = await app()?.ClearAIKey(aiSettings.activeProvider);
+        if (mySeq !== aiSaveSeq || !next) return;
+        aiSettings = next;
         syncAISettingsUI();
       } catch {}
     });
