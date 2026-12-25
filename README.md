@@ -47,7 +47,7 @@ Output: `build/bin/translate-wails.exe` (use `wails dev` for hot reload; plain `
 ## Features
 
 - **Instant classic lookups:** Pooled WinHTTP/SChannel client (`translate.googleapis.com`), no account or key required. Long texts split at sentence boundaries (1,200-rune chunks, 3× parallel, up to 72,000 runes).
-- **On-demand or progressive AI layer (`Ctrl+G` / `✨`):** SSE streaming via **Google AI Studio** (`gemini-3.1-flash-lite`), **OpenRouter** (`mistralai/mistral-small-2603` with latency routing), or **Groq** (`openai/gpt-oss-120b`), with optional progressive auto-refine for inputs ≥ 3 words and 4 tone presets (`Natural`, `Casual`, `Formal`, `Literal`). Also engages automatically as a fallback if Google returns `429` while an AI key is configured.
+- **On-demand or progressive AI layer (`Ctrl+G` / `✨`):** SSE streaming via **Google AI Studio** (`gemini-3.1-flash-lite`), **OpenRouter** (`mistralai/mistral-small-2603` with latency routing), **Groq** (`openai/gpt-oss-120b`), or a **Custom** OpenAI-compatible endpoint (local Ollama / llama.cpp keyless on loopback, or remote gateways), with optional progressive auto-refine for inputs ≥ 3 words and 4 tone presets (`Natural`, `Casual`, `Formal`, `Literal`). Also engages automatically as a fallback if Google returns `429` while an AI endpoint is ready.
 - **194 languages + smart defaults:** Auto-detects source language, initializes target language from your OS locale on first run, remembers your language pair across restarts, and supports language-aware swap (`⇅`).
 - **Read aloud & caching:** Built-in TTS on both panes (Google TTS + local `speechSynthesis` fallback) and separate LRU caches for classic and AI results.
 - **Minimal frameless UI:** 760×500 rounded Windows 11 window, no tray icon or taskbar clutter, 7 themes (Default, Tokyo Night, Catppuccin, Dracula, Nord, Gruvbox, One Dark).
@@ -58,11 +58,12 @@ Output: `build/bin/translate-wails.exe` (use `wails dev` for hot reload; plain `
 |---|---|---|
 | Debounce | 150 / 300 / 500 / 800 ms | `300 ms` |
 | Theme | 7 built-in dark themes | `Default` |
-| AI Provider | AI Studio · OpenRouter · Groq | `AI Studio` |
+| AI Provider | AI Studio · OpenRouter · Groq · Custom | `AI Studio` |
+| Base URL | Custom OpenAI-compatible endpoint *(shown for Custom)* | `http://localhost:11434/v1` |
+| Model | Quick-pick presets + editable model ID (saved per provider) | `gemini-3.1-flash-lite` / `mistralai/mistral-small-2603` / `openai/gpt-oss-120b` / `translategemma:12b` |
+| API Key | Optional key (saved per provider; optional on loopback Custom URLs) | *(empty — classic works keyless)* |
 | AI Trigger | Manual (`Ctrl+G`) · Auto (≥3 words) | `Manual (Ctrl+G)` |
 | AI Tone | Natural · Casual · Formal · Literal | `Natural` |
-| Model | Editable model ID (saved per provider) | `gemini-3.1-flash-lite` / `mistralai/mistral-small-2603` / `openai/gpt-oss-120b` |
-| API Key | Optional key (saved per provider) | *(empty — classic works keyless)* |
 
 UI preferences and your selected language pair persist in `localStorage`. AI keys live locally in `%APPDATA%\translate-wails\config.json` (`0600`), never in `localStorage` or logs.
 
@@ -70,7 +71,7 @@ UI preferences and your selected language pair persist in `localStorage`. AI key
 
 - No telemetry, analytics, accounts, or update checks.
 - Clipboard is read only during `Win+T` and restored immediately (non-text clipboard formats may be dropped).
-- Only contacts `translate.googleapis.com` by default; your chosen AI endpoint (`generativelanguage.googleapis.com`, `openrouter.ai`, or `api.groq.com`) is called only on `Ctrl+G` / `✨`, when **AI Trigger** is set to `Auto (≥3 words)` with a saved key, or on a Google `429` fallback when a key is saved.
+- Only contacts `translate.googleapis.com` by default; your chosen AI endpoint (`generativelanguage.googleapis.com`, `openrouter.ai`, `api.groq.com`, or your configured Custom URL) is called only on `Ctrl+G` / `✨`, when **AI Trigger** is set to `Auto (≥3 words)` with a ready endpoint, or on a Google `429` fallback when configured.
 
 <details>
 <summary><strong>Under the hood, performance & troubleshooting</strong></summary>
