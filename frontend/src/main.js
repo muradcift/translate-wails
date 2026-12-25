@@ -247,6 +247,10 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       if (err?.code === "RATE_LIMIT" || /Rate limited/i.test(msg)) {
         minInterval = 1200;
         backoffRemaining = 4;
+        if (await triggerAITranslate({ fallback: true, expectedSeq: seqId, fallbackKey: key })) {
+          return;
+        }
+        if (seqId !== seq) return;
         if (retry < 1) {
           status.textContent = "Rate limited, retrying…";
           clearTimeout(timer);
@@ -414,12 +418,14 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     settings.hidden = !settings.hidden;
   });
 
-  // ---- 2nd-layer AI translation (Ctrl+G / sparkle button, streaming via Wails events) ----
-  let activeAIGen = 0, aiReqSeq = 0, aiPendingSeq = 0;
+  // ---- 2nd-layer AI translation (Ctrl+G / sparkle button + automatic 429 fallback) ----
+  let activeAIGen = 0, aiReqSeq = 0, aiPendingSeq = 0, aiFallbackMode = false, aiFallbackKey = "";
   function cancelAI() {
     aiReqSeq++;
     const hadPending = aiPendingSeq !== 0;
     aiPendingSeq = 0;
+    aiFallbackMode = false;
+    aiFallbackKey = "";
     if (activeAIGen !== 0 || hadPending) {
       activeAIGen = 0;
       aiBtn.classList.remove("loading");
@@ -427,19 +433,23 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     }
     aiBtn.classList.remove("active");
   }
-  async function triggerAITranslate() {
+  async function triggerAITranslate(opts = {}) {
+    const fallback = Boolean(opts && opts.fallback);
+    const expectedSeq = opts && typeof opts.expectedSeq === "number" ? opts.expectedSeq : null;
     const text = input.value.trim();
     if (!text) {
-      input.focus();
-      return;
+      if (!fallback) input.focus();
+      return false;
     }
     const a = app();
-    if (!a?.StartAITranslate) return;
+    if (!a?.StartAITranslate) return false;
     stopSpeaking();
     clearTimeout(timer);
-    seq++;
+    if (!fallback) seq++;
     const mySeq = ++aiReqSeq;
     aiPendingSeq = mySeq;
+    aiFallbackMode = fallback;
+    aiFallbackKey = fallback ? (opts.fallbackKey || "") : "";
     activeAIGen = 0;
     const fromCode = fromSel.value;
     const toCode = toSel.value;
@@ -447,30 +457,36 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     const targetName = LANG_MAP.get(toCode)?.name || toCode;
     aiBtn.classList.remove("active");
     aiBtn.classList.add("loading");
-    status.textContent = "AI…";
+    status.textContent = fallback ? "Google limited → AI…" : "AI…";
     try {
       const gen = await a.StartAITranslate(text, fromCode, sourceName, toCode, targetName);
-      if (mySeq !== aiReqSeq) {
+      if (mySeq !== aiReqSeq || (expectedSeq !== null && expectedSeq !== seq)) {
         Promise.resolve(a.CancelAITranslate?.()).catch(() => {});
-        return;
+        return false;
       }
       aiPendingSeq = 0;
       activeAIGen = gen;
+      return true;
     } catch (err) {
-      if (mySeq !== aiReqSeq) return;
+      if (mySeq !== aiReqSeq || (expectedSeq !== null && expectedSeq !== seq)) return false;
       aiPendingSeq = 0;
+      aiFallbackMode = false;
+      aiFallbackKey = "";
       aiBtn.classList.remove("loading");
       const msg = err instanceof Error ? err.message : String(err ?? "");
       if (msg.includes("NO_API_KEY")) {
+        if (fallback) return false;
         status.textContent = "Set API key in Settings";
         openSettingsAndFocusKey();
-        return;
+        return false;
       }
+      if (fallback) return false;
       status.textContent = "";
       paintOutput(msg || "AI translation failed", true, false);
+      return false;
     }
   }
-  aiBtn.addEventListener("click", triggerAITranslate);
+  aiBtn.addEventListener("click", () => { triggerAITranslate(); });
   onEvt("ai-start", (ev) => {
     if (!ev) return;
     if (aiPendingSeq !== 0 && activeAIGen === 0) {
@@ -479,7 +495,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     }
     if (ev.gen !== activeAIGen) return;
     aiBtn.classList.add("loading");
-    status.textContent = "AI…";
+    status.textContent = aiFallbackMode ? "Google limited → AI…" : "AI…";
     if (!ev.cached) paintOutput("", false, false);
   });
   onEvt("ai-delta", (ev) => {
@@ -494,14 +510,21 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   onEvt("ai-done", (ev) => {
     if (!ev || ev.gen !== activeAIGen) return;
     activeAIGen = 0;
+    const wasFallback = aiFallbackMode;
+    if (wasFallback && aiFallbackKey) lastKey = aiFallbackKey;
+    aiFallbackMode = false;
+    aiFallbackKey = "";
     paintOutput(ev.text || "", false, false);
     aiBtn.classList.remove("loading");
     aiBtn.classList.add("active");
-    status.textContent = ev.cached ? "AI · cached" : `AI · ${ev.ms}ms`;
+    const prefix = wasFallback ? "AI fallback" : "AI";
+    status.textContent = ev.cached ? `${prefix} · cached` : `${prefix} · ${ev.ms}ms`;
   });
   onEvt("ai-error", (ev) => {
     if (!ev || ev.gen !== activeAIGen) return;
     activeAIGen = 0;
+    aiFallbackMode = false;
+    aiFallbackKey = "";
     aiBtn.classList.remove("loading");
     status.textContent = "";
     paintOutput(ev.message || "AI translation failed", true, false);

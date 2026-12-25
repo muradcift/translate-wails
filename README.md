@@ -30,7 +30,7 @@ The UI is deliberately small: two language dropdowns, an input pane, an output p
 |---|---|
 | **Global hotkey** | `Win+T` works from any application, captures the current selection, and opens the translator with the text already translating. |
 | **Live translation** | Typing translates automatically after a 300 ms debounce (adjustable). |
-| **On-demand AI layer (`Ctrl+G`)** | Optional second layer triggered only when you press `Ctrl+G` or click `✨`. Streams idiomatic translations over SSE via Google AI Studio (`gemini-3.1-flash-lite`), OpenRouter (`mistralai/mistral-small-2603` with latency routing), or Groq (`openai/gpt-oss-120b`), with its own LRU cache and zero impact on classic `Win+T` speed. |
+| **On-demand AI layer (`Ctrl+G`)** | Optional second layer triggered when you press `Ctrl+G` / click `✨`, and automatically used as a fallback if Google rate-limits (`429`) while an AI key is configured. Streams idiomatic translations over SSE via Google AI Studio (`gemini-3.1-flash-lite`), OpenRouter (`mistralai/mistral-small-2603` with latency routing), or Groq (`openai/gpt-oss-120b`), with its own LRU cache and zero impact on classic `Win+T` speed. |
 | **Languages** | 194 selectable languages, plus automatic source detection. Defaults: Detect language → Turkish. |
 | **Language-aware swap** | Swaps the language pair and moves the translation into the input. If the source is Detect language, the detected language becomes the new target. |
 | **Long text** | Text is split at sentence boundaries into 1,200-rune chunks; the first is translated alone (for stable language detection), the rest three at a time, then reassembled in order. |
@@ -147,7 +147,7 @@ flowchart LR
 
 **Transport.** Requests go through WinHTTP with the OS TLS stack (SChannel), with Go's `net/http` as a fallback. One session and one connection per host are cached and reused. Long queries switch from GET to form-encoded POST once the URL would exceed 1,800 bytes.
 
-**Optional AI layer.** Triggered exclusively on demand (`Ctrl+G` or `✨`), never automatically on keystrokes. It uses a dedicated keep-alive `net/http` client with HTTP/2 and `context.Context` cancellation (typing, swapping, changing languages, or pressing `Esc` cancels any in-flight stream immediately), streams tokens to the frontend over Wails events, caches completed results in a separate 64-entry LRU cache, and runs lightweight deterministic post-checks (stripping accidental wrapping quotes/code fences, detecting stray foreign-script leaks or verbatim echo, and performing at most one corrective retry).
+**Optional AI layer.** Triggered on demand (`Ctrl+G` or `✨`), and also engaged automatically as a fallback if the keyless Google endpoint returns a `429` rate limit while an AI key is configured (if no key is saved, the standard retry/error behavior is unchanged). It uses a dedicated keep-alive `net/http` client with HTTP/2 and `context.Context` cancellation (typing, swapping, changing languages, or pressing `Esc` cancels any in-flight stream immediately), streams tokens to the frontend over Wails events, caches completed results in a separate 64-entry LRU cache, and runs lightweight deterministic post-checks (stripping accidental wrapping quotes/code fences, detecting stray foreign-script leaks or verbatim echo, and performing at most one corrective retry).
 
 **Failure handling.** A `429` pauses all translation and TTS requests behind a shared cooldown (2 seconds by default, up to 8) and jitters wake-ups; translation chunks retry twice (500 ms, then 1,200 ms). The frontend also raises its soft 250 ms request floor to 1,200 ms after a rate limit, steps down to 600 ms, and returns to 250 ms after four successful calls.
 
@@ -175,7 +175,7 @@ The full measurements, including caveats about network variance, are in [PERFORM
 - No telemetry, analytics, accounts, or background services.
 - UI preferences (Debounce, Theme) live in WebView2's `localStorage` on your machine; optional AI provider keys live in `%APPDATA%\translate-wails\config.json` (`0600`) and are never logged or sent anywhere except the selected provider's API endpoint.
 - The clipboard is read only during a `Win+T` capture. The previous text is restored afterwards; non-text clipboard formats (images, file lists) may be dropped on that path.
-- By default, the only network destination is `translate.googleapis.com`, over HTTPS, for classic translation and TTS. The configured AI endpoint (`generativelanguage.googleapis.com`, `openrouter.ai`, or `api.groq.com`) is contacted **only** when you explicitly press `Ctrl+G` or click `✨`.
+- By default, the only network destination is `translate.googleapis.com`, over HTTPS, for classic translation and TTS. The configured AI endpoint (`generativelanguage.googleapis.com`, `openrouter.ai`, or `api.groq.com`) is contacted only when you press `Ctrl+G` / click `✨`, or as an automatic fallback when Google returns `429` and you have saved an AI key.
 - No update checker and no remote configuration.
 
 ## Limitations & disclaimer
