@@ -37,3 +37,7 @@ export function StartAITranslate(arg1, arg2, arg3, arg4, arg5) {
 export function TranslateText(arg1, arg2, arg3) {
   return window['go']['main']['App']['TranslateText'](arg1, arg2, arg3);
 }
+
+export function TranslateTextWithEngine(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['TranslateTextWithEngine'](arg1, arg2, arg3, arg4);
+}

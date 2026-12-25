@@ -19,3 +19,5 @@ export function SpeakTTS(arg1:string,arg2:string):Promise<string>;
 export function StartAITranslate(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<number>;
 
 export function TranslateText(arg1:string,arg2:string,arg3:string):Promise<main.TranslationResult>;
+
+export function TranslateTextWithEngine(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.TranslationResult>;
