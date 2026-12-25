@@ -33,6 +33,9 @@
         <div class="foot">
           <span id="status"></span>
           <div class="footbtns">
+            <button id="aiBtn" class="aibtn" title="AI translation (Ctrl+G)">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 9.4 6.1 13.3 7.5 9.4 8.9 8 12.8 6.6 8.9 2.7 7.5 6.6 6.1Z"/><path d="M12.6 2.2v2.2M11.5 3.3h2.2"/></svg>
+            </button>
             <button id="speakOut" class="speakbtn" title="Read translation aloud">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 2.5 5.5 5.5H3.5A1.5 1.5 0 0 0 2 7v2a1.5 1.5 0 0 0 1.5 1.5h2l3 3z"/><path d="M11.2 5.8a3.2 3.2 0 0 1 0 4.4"/></svg>
             </button>
@@ -56,6 +59,16 @@
           <div id="debounceSeg" class="seg"></div>
           <div class="set-label">Theme</div>
           <div id="themeGrid" class="theme-grid"></div>
+          <div class="set-divider"></div>
+          <div class="set-label">AI Provider</div>
+          <div id="aiProviderSeg" class="seg"></div>
+          <div class="set-label">Model</div>
+          <input id="aiModelInput" class="set-input" type="text" autocomplete="off" spellcheck="false" placeholder="Model name" />
+          <div class="set-label">API Key</div>
+          <div class="set-key-row">
+            <input id="aiKeyInput" class="set-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key…" />
+            <button id="aiKeyClear" class="set-clear" type="button" title="Remove saved key" hidden>Clear</button>
+          </div>
         </div>
       </div>
     </div>

@@ -8,12 +8,18 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   const onEvt = (name, cb) => window.runtime && EventsOn(name, cb);
 
   const input = $("in"), out = $("out"), count = $("count"), status = $("status");
-  const speakInBtn = $("speakIn"), speakOutBtn = $("speakOut"), settings = $("settings");
+  const aiBtn = $("aiBtn"), speakInBtn = $("speakIn"), speakOutBtn = $("speakOut"), settings = $("settings");
 
-  // Esc order: settings -> language dropdown -> hide window.
+  // Keyboard shortcuts: Esc closes overlays/hides window; Ctrl+G runs 2nd-layer AI translation.
   document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "g" || e.key === "G")) {
+      e.preventDefault();
+      triggerAITranslate();
+      return;
+    }
     if (e.key !== "Escape") return;
     if (closeSettings() || closeOpenDropdown()) return;
+    cancelAI();
     stopSpeaking();
     if (window.runtime) WindowHide();
   });
@@ -84,6 +90,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
         e.stopPropagation();
         dd.set(item.dataset.code);
         closeOpenDropdown();
+        cancelAI();
         updateSpellcheck();
         schedule();
       });
@@ -133,6 +140,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   $("swap").addEventListener("click", () => {
     const from = fromSel.value === "auto" ? lastDetected : fromSel.value;
     if (!from) return;
+    cancelAI();
     fromSel.set(toSel.value);
     toSel.set(from);
     updateSpellcheck();
@@ -177,6 +185,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   }
 
   async function doRun(retry = 0, seqId = null) {
+    cancelAI();
     stopSpeaking();
     const text = input.value.trim();
     updateCount();
@@ -251,6 +260,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   }
 
   input.addEventListener("input", () => {
+    cancelAI();
     updateSpellcheck();
     updateCount();
     schedule();
@@ -283,9 +293,49 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
 
   const saveSettings = () => { try { localStorage.setItem("settings", JSON.stringify(appSettings)); } catch {} };
   let settingsBuilt = false, segBtns = [], themeBtns = [];
+  let aiSettings = null, aiSegBtns = [], aiModelInput = null, aiKeyInput = null, aiKeyClear = null;
+  function syncAISettingsUI() {
+    if (!settingsBuilt || !aiSettings) return;
+    for (const [b, id] of aiSegBtns) b.classList.toggle("selected", aiSettings.activeProvider === id);
+    const active = aiSettings.providers.find((p) => p.id === aiSettings.activeProvider) || aiSettings.providers[0];
+    if (!active) return;
+    if (document.activeElement !== aiModelInput) aiModelInput.value = active.model || active.defaultModel;
+    aiModelInput.placeholder = active.defaultModel;
+    if (document.activeElement !== aiKeyInput) aiKeyInput.value = "";
+    aiKeyInput.placeholder = active.hasKey ? `Saved (${active.keyMask})` : "Paste API key…";
+    aiKeyClear.hidden = !active.hasKey;
+  }
+  async function loadAISettings() {
+    const a = app();
+    if (!a?.GetAISettings) return;
+    try {
+      aiSettings = await a.GetAISettings();
+      ensureAIProviderBtns();
+      syncAISettingsUI();
+    } catch {}
+  }
+  function ensureAIProviderBtns() {
+    if (!settingsBuilt || !aiSettings || aiSegBtns.length) return;
+    const seg = $("aiProviderSeg");
+    for (const p of aiSettings.providers) {
+      const b = document.createElement("button");
+      b.className = "seg-btn";
+      b.textContent = p.label;
+      b.addEventListener("click", async () => {
+        try {
+          aiSettings = await app()?.SetAIProvider(p.id);
+          if (aiKeyInput) aiKeyInput.value = "";
+          syncAISettingsUI();
+        } catch {}
+      });
+      seg.appendChild(b);
+      aiSegBtns.push([b, p.id]);
+    }
+  }
   function syncSettingsUI() {
     for (const [b, ms] of segBtns) b.classList.toggle("selected", appSettings.debounce === ms);
     for (const [b, id] of themeBtns) b.classList.toggle("selected", appSettings.theme === id);
+    syncAISettingsUI();
   }
   function ensureSettingsUI() {
     if (settingsBuilt) return;
@@ -317,6 +367,30 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
       grid.appendChild(b);
       themeBtns.push([b, id]);
     }
+    aiModelInput = $("aiModelInput");
+    aiKeyInput = $("aiKeyInput");
+    aiKeyClear = $("aiKeyClear");
+    const saveAI = async (withKey) => {
+      if (!aiSettings) return;
+      const key = withKey ? aiKeyInput.value.trim() : "";
+      if (withKey && !key) return;
+      try {
+        aiSettings = await app()?.SaveAIProvider(aiSettings.activeProvider, aiModelInput.value.trim(), key);
+        if (withKey) aiKeyInput.value = "";
+        syncAISettingsUI();
+      } catch {}
+    };
+    aiModelInput.addEventListener("change", () => saveAI(false));
+    aiModelInput.addEventListener("blur", () => saveAI(false));
+    aiKeyInput.addEventListener("change", () => saveAI(true));
+    aiKeyInput.addEventListener("blur", () => saveAI(true));
+    aiKeyClear.addEventListener("click", async () => {
+      if (!aiSettings) return;
+      try {
+        aiSettings = await app()?.ClearAIKey(aiSettings.activeProvider);
+        syncAISettingsUI();
+      } catch {}
+    });
     syncSettingsUI();
   }
   const closeSettings = () => {
@@ -324,11 +398,113 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     settings.hidden = true;
     return true;
   };
+  async function openSettingsAndFocusKey() {
+    ensureSettingsUI();
+    settings.hidden = false;
+    await loadAISettings();
+    setTimeout(() => aiKeyInput?.focus(), 0);
+  }
   $("settingsClose").addEventListener("click", closeSettings);
   settings.addEventListener("click", (e) => { if (e.target === settings) closeSettings(); });
   onEvt("open-settings", () => {
-    if (settings.hidden) ensureSettingsUI();
+    if (settings.hidden) {
+      ensureSettingsUI();
+      loadAISettings();
+    }
     settings.hidden = !settings.hidden;
+  });
+
+  // ---- 2nd-layer AI translation (Ctrl+G / sparkle button, streaming via Wails events) ----
+  let activeAIGen = 0, aiReqSeq = 0, aiPendingSeq = 0;
+  function cancelAI() {
+    aiReqSeq++;
+    const hadPending = aiPendingSeq !== 0;
+    aiPendingSeq = 0;
+    if (activeAIGen !== 0 || hadPending) {
+      activeAIGen = 0;
+      aiBtn.classList.remove("loading");
+      Promise.resolve(app()?.CancelAITranslate?.()).catch(() => {});
+    }
+    aiBtn.classList.remove("active");
+  }
+  async function triggerAITranslate() {
+    const text = input.value.trim();
+    if (!text) {
+      input.focus();
+      return;
+    }
+    const a = app();
+    if (!a?.StartAITranslate) return;
+    stopSpeaking();
+    clearTimeout(timer);
+    seq++;
+    const mySeq = ++aiReqSeq;
+    aiPendingSeq = mySeq;
+    activeAIGen = 0;
+    const fromCode = fromSel.value;
+    const toCode = toSel.value;
+    const sourceName = LANG_MAP.get(fromCode)?.name || "auto-detect";
+    const targetName = LANG_MAP.get(toCode)?.name || toCode;
+    aiBtn.classList.remove("active");
+    aiBtn.classList.add("loading");
+    status.textContent = "AI…";
+    try {
+      const gen = await a.StartAITranslate(text, fromCode, sourceName, toCode, targetName);
+      if (mySeq !== aiReqSeq) {
+        Promise.resolve(a.CancelAITranslate?.()).catch(() => {});
+        return;
+      }
+      aiPendingSeq = 0;
+      activeAIGen = gen;
+    } catch (err) {
+      if (mySeq !== aiReqSeq) return;
+      aiPendingSeq = 0;
+      aiBtn.classList.remove("loading");
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (msg.includes("NO_API_KEY")) {
+        status.textContent = "Set API key in Settings";
+        openSettingsAndFocusKey();
+        return;
+      }
+      status.textContent = "";
+      paintOutput(msg || "AI translation failed", true, false);
+    }
+  }
+  aiBtn.addEventListener("click", triggerAITranslate);
+  onEvt("ai-start", (ev) => {
+    if (!ev) return;
+    if (aiPendingSeq !== 0 && activeAIGen === 0) {
+      activeAIGen = ev.gen;
+      aiPendingSeq = 0;
+    }
+    if (ev.gen !== activeAIGen) return;
+    aiBtn.classList.add("loading");
+    status.textContent = "AI…";
+    if (!ev.cached) paintOutput("", false, false);
+  });
+  onEvt("ai-delta", (ev) => {
+    if (!ev || ev.gen !== activeAIGen) return;
+    out.classList.remove("placeholder", "error");
+    out.textContent += ev.text || "";
+  });
+  onEvt("ai-replace", (ev) => {
+    if (!ev || ev.gen !== activeAIGen) return;
+    paintOutput(ev.text || "", false, false);
+  });
+  onEvt("ai-done", (ev) => {
+    if (!ev || ev.gen !== activeAIGen) return;
+    activeAIGen = 0;
+    paintOutput(ev.text || "", false, false);
+    aiBtn.classList.remove("loading");
+    aiBtn.classList.add("active");
+    status.textContent = ev.cached ? "AI · cached" : `AI · ${ev.ms}ms`;
+  });
+  onEvt("ai-error", (ev) => {
+    if (!ev || ev.gen !== activeAIGen) return;
+    activeAIGen = 0;
+    aiBtn.classList.remove("loading");
+    status.textContent = "";
+    paintOutput(ev.message || "AI translation failed", true, false);
   });
 
   // ---- TTS (Go WinHTTP bridge -> blob MP3 + prefetched next chunk, lazy local fallback) ----
@@ -481,6 +657,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
 
   // ---- Hotkey events ----
   onEvt("hotkey-pressed", () => {
+    cancelAI();
     stopSpeaking();
     status.textContent = "Reading selection…";
     input.focus();
