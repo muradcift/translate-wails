@@ -34,7 +34,42 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   };
   document.addEventListener("click", closeOpenDropdown);
 
-  function buildDropdown(btnId, listId, labelId, items, initial) {
+  // ---- Persistent settings (loaded early so language pair restores on startup) ----
+  const THEMES = [
+    ["default", "Default", "#1b1b22", "#5aa2ff", "#f2f2f5"],
+    ["tokyo-night", "Tokyo Night", "#1a1b26", "#7aa2f7", "#c0caf5"],
+    ["catppuccin", "Catppuccin", "#1e1e2e", "#b4befe", "#cdd6f4"],
+    ["dracula", "Dracula", "#282a36", "#bd93f9", "#f8f8f2"],
+    ["nord", "Nord", "#2e3440", "#88c0d0", "#e5e9f0"],
+    ["gruvbox", "Gruvbox", "#282828", "#83a598", "#ebdbb2"],
+    ["one-dark", "One Dark", "#282c34", "#61afef", "#d7dae0"],
+  ];
+  const DEBOUNCE_OPTS = [150, 300, 500, 800];
+  function detectDefaultTargetLang() {
+    const raw = (navigator.language || "").trim();
+    if (!raw) return "en";
+    if (LANG_MAP.has(raw) && raw !== "auto") return raw;
+    const lower = raw.toLowerCase();
+    if (lower.startsWith("zh-tw") || lower.startsWith("zh-hk") || lower.startsWith("zh-hant")) {
+      if (LANG_MAP.has("zh-TW")) return "zh-TW";
+    }
+    if (lower.startsWith("zh") && LANG_MAP.has("zh-CN")) return "zh-CN";
+    const base = lower.split("-")[0];
+    if (LANG_MAP.has(base) && base !== "auto") return base;
+    return "en";
+  }
+  let appSettings = { debounce: 300, theme: "default", from: "auto", to: detectDefaultTargetLang() };
+  try {
+    const raw = JSON.parse(localStorage.getItem("settings") || "{}");
+    if (DEBOUNCE_OPTS.includes(raw.debounce)) appSettings.debounce = raw.debounce;
+    if (THEMES.some((t) => t[0] === raw.theme)) appSettings.theme = raw.theme;
+    if (typeof raw.from === "string" && LANG_MAP.has(raw.from)) appSettings.from = raw.from;
+    if (typeof raw.to === "string" && raw.to !== "auto" && LANG_MAP.has(raw.to)) appSettings.to = raw.to;
+  } catch {}
+  document.documentElement.dataset.theme = appSettings.theme;
+  const saveSettings = () => { try { localStorage.setItem("settings", JSON.stringify(appSettings)); } catch {} };
+
+  function buildDropdown(btnId, listId, labelId, items, initial, onSelect) {
     const btn = $(btnId), list = $(listId), label = $(labelId);
     let built = false, search = null, rows = null, elMap = null, selectedEl = null;
 
@@ -89,6 +124,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
         if (!item) return;
         e.stopPropagation();
         dd.set(item.dataset.code);
+        onSelect?.(item.dataset.code);
         closeOpenDropdown();
         cancelAI();
         updateSpellcheck();
@@ -134,8 +170,14 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     else input.removeAttribute("lang");
   }
 
-  const fromSel = buildDropdown("fromBtn", "fromList", "fromLabel", LANGUAGES, "auto");
-  const toSel = buildDropdown("toBtn", "toList", "toLabel", LANGUAGES.slice(1), "tr");
+  const fromSel = buildDropdown("fromBtn", "fromList", "fromLabel", LANGUAGES, appSettings.from, (code) => {
+    appSettings.from = code;
+    saveSettings();
+  });
+  const toSel = buildDropdown("toBtn", "toList", "toLabel", LANGUAGES.slice(1), appSettings.to, (code) => {
+    appSettings.to = code;
+    saveSettings();
+  });
 
   $("swap").addEventListener("click", () => {
     const from = fromSel.value === "auto" ? lastDetected : fromSel.value;
@@ -143,6 +185,9 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
     cancelAI();
     fromSel.set(toSel.value);
     toSel.set(from);
+    appSettings.from = fromSel.value;
+    appSettings.to = toSel.value;
+    saveSettings();
     updateSpellcheck();
     if (out.textContent && !out.classList.contains("placeholder") && !out.classList.contains("error")) {
       input.value = out.textContent;
@@ -152,7 +197,7 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   });
 
   // ---- Debounced translation + true LRU cache + adaptive 429 throttle ----
-  let timer = null, seq = 0, debounceMs = 300, lastKey = "", lastCallAt = 0;
+  let timer = null, seq = 0, debounceMs = appSettings.debounce, lastKey = "", lastCallAt = 0;
   let minInterval = 250, backoffRemaining = 0, countRaf = 0;
   const translationCache = new Map();
 
@@ -276,26 +321,6 @@ import { EventsOn, WindowHide } from "../wailsjs/runtime/runtime.js";
   });
 
   // ---- Lazy settings panel (built once on first Win+, open) ----
-  const THEMES = [
-    ["default", "Default", "#1b1b22", "#5aa2ff", "#f2f2f5"],
-    ["tokyo-night", "Tokyo Night", "#1a1b26", "#7aa2f7", "#c0caf5"],
-    ["catppuccin", "Catppuccin", "#1e1e2e", "#b4befe", "#cdd6f4"],
-    ["dracula", "Dracula", "#282a36", "#bd93f9", "#f8f8f2"],
-    ["nord", "Nord", "#2e3440", "#88c0d0", "#e5e9f0"],
-    ["gruvbox", "Gruvbox", "#282828", "#83a598", "#ebdbb2"],
-    ["one-dark", "One Dark", "#282c34", "#61afef", "#d7dae0"],
-  ];
-  const DEBOUNCE_OPTS = [150, 300, 500, 800];
-  let appSettings = { debounce: 300, theme: "default" };
-  try {
-    const raw = JSON.parse(localStorage.getItem("settings") || "{}");
-    if (DEBOUNCE_OPTS.includes(raw.debounce)) appSettings.debounce = raw.debounce;
-    if (THEMES.some((t) => t[0] === raw.theme)) appSettings.theme = raw.theme;
-  } catch {}
-  debounceMs = appSettings.debounce;
-  document.documentElement.dataset.theme = appSettings.theme;
-
-  const saveSettings = () => { try { localStorage.setItem("settings", JSON.stringify(appSettings)); } catch {} };
   let settingsBuilt = false, segBtns = [], themeBtns = [];
   let aiSettings = null, aiSegBtns = [], aiModelInput = null, aiKeyInput = null, aiKeyClear = null;
   function syncAISettingsUI() {

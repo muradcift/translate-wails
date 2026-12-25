@@ -19,10 +19,10 @@ A Windows-only desktop translator built with Wails v2 and Go. Select text in any
 The UI is deliberately small: two language dropdowns, an input pane, an output pane, and a compact settings overlay. Labels are in English. It is meant for quick lookups while you work, not for document editing.
 
 <p align="center">
-  <img src="assets/screenshot-main.png" alt="translate-wails main window" width="760">
+  <img src="assets/demo.gif" alt="translate-wails Win+T classic to Ctrl+G AI streaming demo" width="760">
 </p>
 
-<p align="center"><sub>The main window in the Default theme.</sub></p>
+<p align="center"><sub>Instant keyless lookup followed by on-demand <code>Ctrl+G</code> AI streaming (Nord theme).</sub></p>
 
 ## Features
 
@@ -31,7 +31,7 @@ The UI is deliberately small: two language dropdowns, an input pane, an output p
 | **Global hotkey** | `Win+T` works from any application, captures the current selection, and opens the translator with the text already translating. |
 | **Live translation** | Typing translates automatically after a 300 ms debounce (adjustable). |
 | **On-demand AI layer (`Ctrl+G`)** | Optional second layer triggered when you press `Ctrl+G` / click `✨`, and automatically used as a fallback if Google rate-limits (`429`) while an AI key is configured. Streams idiomatic translations over SSE via Google AI Studio (`gemini-3.1-flash-lite`), OpenRouter (`mistralai/mistral-small-2603` with latency routing), or Groq (`openai/gpt-oss-120b`), with its own LRU cache and zero impact on classic `Win+T` speed. |
-| **Languages** | 194 selectable languages, plus automatic source detection. Defaults: Detect language → Turkish. |
+| **Languages** | 194 selectable languages, plus automatic source detection. First launch auto-detects the target language from your OS locale and remembers your selected language pair across restarts. |
 | **Language-aware swap** | Swaps the language pair and moves the translation into the input. If the source is Detect language, the detected language becomes the new target. |
 | **Long text** | Text is split at sentence boundaries into 1,200-rune chunks; the first is translated alone (for stable language detection), the rest three at a time, then reassembled in order. |
 | **Read aloud** | Text-to-speech on both panes through the same keyless Google TTS endpoint, with local `speechSynthesis` as a fallback. |
@@ -116,7 +116,7 @@ Open the panel with `Win+,` while the translator is focused. It is a centered ov
 | Model | Editable model ID, saved independently per provider | `gemini-3.1-flash-lite` (AI Studio) / `mistralai/mistral-small-2603` (OpenRouter) / `openai/gpt-oss-120b` (Groq) |
 | API Key | Optional key for the active provider, saved independently per provider | *(empty — classic translation works without a key)* |
 
-Debounce and Theme persist in `localStorage` under the key `settings`. AI provider settings and keys are stored locally in `%APPDATA%\translate-wails\config.json` (permissions `0600`) and are never written to `localStorage` or logged; the UI only displays a masked preview (`••••last4`).
+Debounce, Theme, and your selected language pair (`from` / `to`) persist in `localStorage` under the key `settings` and are restored on the next launch. AI provider settings and keys are stored locally in `%APPDATA%\translate-wails\config.json` (permissions `0600`) and are never written to `localStorage` or logged; the UI only displays a masked preview (`••••last4`).
 
 ## How it works
 
