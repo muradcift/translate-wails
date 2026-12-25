@@ -4,7 +4,10 @@ export namespace main {
 	    id: string;
 	    label: string;
 	    defaultModel: string;
+	    presetModels: string[];
 	    model: string;
+	    defaultBaseURL?: string;
+	    baseURL?: string;
 	    hasKey: boolean;
 	    keyMask: string;
 	
@@ -17,7 +20,10 @@ export namespace main {
 	        this.id = source["id"];
 	        this.label = source["label"];
 	        this.defaultModel = source["defaultModel"];
+	        this.presetModels = source["presetModels"];
 	        this.model = source["model"];
+	        this.defaultBaseURL = source["defaultBaseURL"];
+	        this.baseURL = source["baseURL"];
 	        this.hasKey = source["hasKey"];
 	        this.keyMask = source["keyMask"];
 	    }

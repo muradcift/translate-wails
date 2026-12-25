@@ -18,8 +18,8 @@ export function GetAISettings() {
   return window['go']['main']['App']['GetAISettings']();
 }
 
-export function SaveAIProvider(arg1, arg2, arg3) {
-  return window['go']['main']['App']['SaveAIProvider'](arg1, arg2, arg3);
+export function SaveAIProvider(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SaveAIProvider'](arg1, arg2, arg3, arg4);
 }
 
 export function SetAIProvider(arg1) {
@@ -30,8 +30,8 @@ export function SpeakTTS(arg1, arg2) {
   return window['go']['main']['App']['SpeakTTS'](arg1, arg2);
 }
 
-export function StartAITranslate(arg1, arg2, arg3, arg4, arg5) {
-  return window['go']['main']['App']['StartAITranslate'](arg1, arg2, arg3, arg4, arg5);
+export function StartAITranslate(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['StartAITranslate'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function TranslateText(arg1, arg2, arg3) {

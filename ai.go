@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,16 +25,26 @@ const (
 	aiProviderAIStudio   = "aistudio"
 	aiProviderOpenRouter = "openrouter"
 	aiProviderGroq       = "groq"
+	aiProviderCustom     = "custom"
+
+	aiDefaultCustomBaseURL = "http://localhost:11434/v1"
+
+	aiToneNatural = "natural"
+	aiToneCasual  = "casual"
+	aiToneFormal  = "formal"
+	aiToneLiteral = "literal"
 
 	aiStreamTimeout = 60 * time.Second
 	aiMaxSSELine    = 1024 * 1024
 )
 
 type aiPreset struct {
-	id           string
-	label        string
-	defaultModel string
-	endpoint     string
+	id             string
+	label          string
+	defaultModel   string
+	defaultBaseURL string
+	endpoint       string
+	presetModels   []string
 }
 
 var aiPresets = []aiPreset{
@@ -42,18 +53,45 @@ var aiPresets = []aiPreset{
 		label:        "AI Studio",
 		defaultModel: "gemini-3.1-flash-lite",
 		endpoint:     "https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse",
+		presetModels: []string{
+			"gemini-3.1-flash-lite",
+			"gemini-2.5-flash-lite",
+			"gemini-3.5-flash-lite",
+		},
 	},
 	{
 		id:           aiProviderOpenRouter,
 		label:        "OpenRouter",
 		defaultModel: "mistralai/mistral-small-2603",
 		endpoint:     "https://openrouter.ai/api/v1/chat/completions",
+		presetModels: []string{
+			"mistralai/mistral-small-2603",
+			"google/gemini-3.1-flash-lite",
+			"openai/gpt-5.4-nano",
+			"anthropic/claude-haiku-5.5",
+		},
 	},
 	{
 		id:           aiProviderGroq,
 		label:        "Groq",
 		defaultModel: "openai/gpt-oss-120b",
 		endpoint:     "https://api.groq.com/openai/v1/chat/completions",
+		presetModels: []string{
+			"openai/gpt-oss-120b",
+			"qwen/qwen3.8-27b",
+		},
+	},
+	{
+		id:             aiProviderCustom,
+		label:          "Custom",
+		defaultModel:   "translategemma:12b",
+		defaultBaseURL: aiDefaultCustomBaseURL,
+		presetModels: []string{
+			"translategemma:12b",
+			"qwen-mt-lumen",
+			"hy-mt2:7b",
+			"gemma4:26b",
+		},
 	},
 }
 
@@ -67,8 +105,9 @@ func findAIPreset(id string) (aiPreset, bool) {
 }
 
 type aiProviderConfig struct {
-	Model  string `json:"model"`
-	APIKey string `json:"apiKey"`
+	Model   string `json:"model"`
+	APIKey  string `json:"apiKey"`
+	BaseURL string `json:"baseURL,omitempty"`
 }
 
 type aiConfig struct {
@@ -78,12 +117,15 @@ type aiConfig struct {
 
 // AIProviderStatus is safe to send to the frontend (never contains raw API key).
 type AIProviderStatus struct {
-	ID           string `json:"id"`
-	Label        string `json:"label"`
-	DefaultModel string `json:"defaultModel"`
-	Model        string `json:"model"`
-	HasKey       bool   `json:"hasKey"`
-	KeyMask      string `json:"keyMask"`
+	ID             string   `json:"id"`
+	Label          string   `json:"label"`
+	DefaultModel   string   `json:"defaultModel"`
+	PresetModels   []string `json:"presetModels"`
+	Model          string   `json:"model"`
+	DefaultBaseURL string   `json:"defaultBaseURL,omitempty"`
+	BaseURL        string   `json:"baseURL,omitempty"`
+	HasKey         bool     `json:"hasKey"`
+	KeyMask        string   `json:"keyMask"`
 }
 
 type AISettingsView struct {
@@ -93,9 +135,11 @@ type AISettingsView struct {
 
 type aiCacheKey struct {
 	provider string
+	baseURL  string
 	model    string
 	from     string
 	to       string
+	tone     string
 	text     string
 }
 
@@ -119,10 +163,62 @@ var (
 	}
 )
 
+func normalizeBaseURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	return strings.TrimRight(s, "/")
+}
+
+func resolveOpenAIChatEndpoint(baseURL string) (string, error) {
+	s := strings.TrimSpace(baseURL)
+	if s == "" {
+		return "", errors.New("base URL is required")
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", fmt.Errorf("invalid base URL %q: must start with http:// or https://", baseURL)
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if !strings.HasSuffix(strings.ToLower(p), "/chat/completions") {
+		p += "/chat/completions"
+	}
+	u.Path = p
+	u.RawPath = ""
+	return u.String(), nil
+}
+
+func isLoopbackURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func requiresAPIKey(provider, baseURL string) bool {
+	if provider == aiProviderCustom && isLoopbackURL(baseURL) {
+		return false
+	}
+	return true
+}
+
 func defaultAIConfig() aiConfig {
 	providers := make(map[string]aiProviderConfig, len(aiPresets))
 	for _, p := range aiPresets {
-		providers[p.id] = aiProviderConfig{Model: p.defaultModel}
+		providers[p.id] = aiProviderConfig{
+			Model:   p.defaultModel,
+			BaseURL: p.defaultBaseURL,
+		}
 	}
 	return aiConfig{
 		ActiveProvider: aiProviderAIStudio,
@@ -141,8 +237,12 @@ func normalizeAIConfig(cfg aiConfig) aiConfig {
 		pc := cfg.Providers[p.id]
 		pc.Model = strings.TrimSpace(pc.Model)
 		pc.APIKey = strings.TrimSpace(pc.APIKey)
+		pc.BaseURL = normalizeBaseURL(pc.BaseURL)
 		if pc.Model == "" {
 			pc.Model = p.defaultModel
+		}
+		if pc.BaseURL == "" && p.defaultBaseURL != "" {
+			pc.BaseURL = p.defaultBaseURL
 		}
 		cfg.Providers[p.id] = pc
 	}
@@ -201,12 +301,15 @@ func buildAISettingsView(cfg aiConfig) AISettingsView {
 	for _, p := range aiPresets {
 		pc := cfg.Providers[p.id]
 		view.Providers = append(view.Providers, AIProviderStatus{
-			ID:           p.id,
-			Label:        p.label,
-			DefaultModel: p.defaultModel,
-			Model:        pc.Model,
-			HasKey:       pc.APIKey != "",
-			KeyMask:      maskAPIKey(pc.APIKey),
+			ID:             p.id,
+			Label:          p.label,
+			DefaultModel:   p.defaultModel,
+			PresetModels:   append([]string(nil), p.presetModels...),
+			Model:          pc.Model,
+			DefaultBaseURL: p.defaultBaseURL,
+			BaseURL:        pc.BaseURL,
+			HasKey:         pc.APIKey != "",
+			KeyMask:        maskAPIKey(pc.APIKey),
 		})
 	}
 	return view
@@ -259,8 +362,9 @@ func (a *App) SetAIProvider(provider string) (AISettingsView, error) {
 	return buildAISettingsView(cfg), nil
 }
 
-// SaveAIProvider updates a provider's model and optionally its API key (empty apiKey preserves existing key).
-func (a *App) SaveAIProvider(provider, model, apiKey string) (AISettingsView, error) {
+// SaveAIProvider updates a provider's model, optional API key (empty preserves existing key),
+// and optional base URL (used by the custom OpenAI-compatible provider).
+func (a *App) SaveAIProvider(provider, model, apiKey, baseURL string) (AISettingsView, error) {
 	p, ok := findAIPreset(provider)
 	if !ok {
 		return AISettingsView{}, fmt.Errorf("unknown provider: %s", provider)
@@ -275,6 +379,23 @@ func (a *App) SaveAIProvider(provider, model, apiKey string) (AISettingsView, er
 	pc.Model = m
 	if k := strings.TrimSpace(apiKey); k != "" {
 		pc.APIKey = k
+	}
+	if provider == aiProviderCustom {
+		u := normalizeBaseURL(baseURL)
+		if u == "" {
+			u = p.defaultBaseURL
+		}
+		if _, err := resolveOpenAIChatEndpoint(u); err != nil {
+			aiState.mu.Unlock()
+			return AISettingsView{}, err
+		}
+		pc.BaseURL = u
+	} else if u := normalizeBaseURL(baseURL); u != "" {
+		if _, err := resolveOpenAIChatEndpoint(u); err != nil {
+			aiState.mu.Unlock()
+			return AISettingsView{}, err
+		}
+		pc.BaseURL = u
 	}
 	cfg.Providers[provider] = pc
 	err := saveAIConfigLocked(cfg)
@@ -315,27 +436,73 @@ func (a *App) CancelAITranslate() {
 	}
 }
 
-func buildAISystemPrompt(sourceLangName, targetLangName string) string {
+func normalizeAITone(tone string) string {
+	switch strings.ToLower(strings.TrimSpace(tone)) {
+	case aiToneCasual:
+		return aiToneCasual
+	case aiToneFormal:
+		return aiToneFormal
+	case aiToneLiteral:
+		return aiToneLiteral
+	default:
+		return aiToneNatural
+	}
+}
+
+func buildAISystemPrompt(sourceLangName, targetLangName, tone string) string {
 	if sourceLangName == "" || sourceLangName == "Detect language" {
 		sourceLangName = "auto-detect"
 	}
 	if targetLangName == "" {
 		targetLangName = "Turkish"
 	}
-	return fmt.Sprintf(
-		"You are an expert translator. Translate the user's text naturally and idiomatically into %s (source: %s).\n"+
-			"Rules:\n"+
-			"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
-			"2. Match the original tone, emotion, and formality (sen/siz).\n"+
-			"3. Translate idioms and slang into natural %s equivalents — never word-for-word. If unsure between literal and natural phrasing, choose natural.\n"+
-			"4. Output ONLY the translation, with no quotes, notes, or explanations.",
-		targetLangName, sourceLangName, targetLangName,
-	)
+	switch normalizeAITone(tone) {
+	case aiToneCasual:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text into casual, conversational %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Use a relaxed, friendly, everyday tone and informal address (e.g., informal \"sen\" in Turkish).\n"+
+				"3. Translate idioms and slang into natural, colloquial %s expressions rather than stiff or word-for-word phrasing.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	case aiToneFormal:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text into formal, polished %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Use a polite, professional register and formal address (e.g., respectful \"siz\" in Turkish), avoiding slang or casual contractions.\n"+
+				"3. Render idioms and informal phrases into clear, refined %s equivalents appropriate for professional communication.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	case aiToneLiteral:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text closely and faithfully into %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Stay faithful to the original phrasing, wording, and sentence structure without paraphrasing or embellishing.\n"+
+				"3. Prefer a close, literal rendering over free adaptation while keeping the %s grammatically intelligible.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	default:
+		return fmt.Sprintf(
+			"You are an expert translator. Translate the user's text naturally and idiomatically into %s (source: %s).\n"+
+				"Rules:\n"+
+				"1. Preserve exact names, numbers, placeholders ({name}, %%s), and line breaks.\n"+
+				"2. Match the original tone, emotion, and formality (sen/siz).\n"+
+				"3. Translate idioms and slang into natural %s equivalents — never word-for-word. If unsure between literal and natural phrasing, choose natural.\n"+
+				"4. Output ONLY the translation, with no quotes, notes, or explanations.",
+			targetLangName, sourceLangName, targetLangName,
+		)
+	}
 }
 
 // StartAITranslate begins a streaming AI translation and returns the generation ID.
 // Returns an error containing "NO_API_KEY" if the active provider has no configured key.
-func (a *App) StartAITranslate(text, source, sourceName, target, targetName string) (uint64, error) {
+func (a *App) StartAITranslate(text, source, sourceName, target, targetName, tone string) (uint64, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return 0, errors.New("empty text")
@@ -345,9 +512,18 @@ func (a *App) StartAITranslate(text, source, sourceName, target, targetName stri
 	cfg := ensureAIConfigLocked()
 	provider := cfg.ActiveProvider
 	pc := cfg.Providers[provider]
-	if pc.APIKey == "" {
+	if pc.APIKey == "" && requiresAPIKey(provider, pc.BaseURL) {
 		aiState.mu.Unlock()
 		return 0, errors.New("NO_API_KEY")
+	}
+	var cacheEndpoint string
+	if provider == aiProviderCustom {
+		ep, err := resolveOpenAIChatEndpoint(pc.BaseURL)
+		if err != nil {
+			aiState.mu.Unlock()
+			return 0, err
+		}
+		cacheEndpoint = ep
 	}
 	if aiState.cancel != nil {
 		aiState.cancel()
@@ -363,11 +539,13 @@ func (a *App) StartAITranslate(text, source, sourceName, target, targetName stri
 	aiState.cancel = cancel
 	aiState.mu.Unlock()
 
+	baseURL := pc.BaseURL
 	model := pc.Model
 	apiKey := pc.APIKey
-	cacheKey := aiCacheKey{provider: provider, model: model, from: source, to: target, text: trimmed}
+	normTone := normalizeAITone(tone)
+	cacheKey := aiCacheKey{provider: provider, baseURL: cacheEndpoint, model: model, from: source, to: target, tone: normTone, text: trimmed}
 
-	go a.runAITranslate(ctx, cancel, gen, provider, model, apiKey, trimmed, source, sourceName, target, targetName, cacheKey)
+	go a.runAITranslate(ctx, cancel, gen, provider, baseURL, model, apiKey, trimmed, source, sourceName, target, targetName, normTone, cacheKey)
 	return gen, nil
 }
 
@@ -396,7 +574,7 @@ func (a *App) runAITranslate(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	gen uint64,
-	provider, model, apiKey, text, source, sourceName, target, targetName string,
+	provider, baseURL, model, apiKey, text, source, sourceName, target, targetName, tone string,
 	cacheKey aiCacheKey,
 ) {
 	defer cancel()
@@ -411,8 +589,8 @@ func (a *App) runAITranslate(
 	start := time.Now()
 	a.emitAI("ai-start", map[string]any{"gen": gen, "provider": provider, "model": model, "cached": false})
 
-	sysPrompt := buildAISystemPrompt(sourceName, targetName)
-	rawOut, err := streamAITranslation(ctx, provider, model, apiKey, sysPrompt, text, func(delta string) {
+	sysPrompt := buildAISystemPrompt(sourceName, targetName, tone)
+	rawOut, err := streamAITranslation(ctx, provider, baseURL, model, apiKey, sysPrompt, text, func(delta string) {
 		if ctx.Err() == nil && a.isCurrentAIGen(gen) {
 			a.emitAI("ai-delta", map[string]any{"gen": gen, "text": delta})
 		}
@@ -435,7 +613,7 @@ func (a *App) runAITranslate(
 			"\nIMPORTANT: Your previous output echoed the source or contained unexpected foreign-script characters. Translate strictly into %s using only its natural script.",
 			targetName,
 		)
-		retryOut, retryErr := streamAITranslation(ctx, provider, model, apiKey, retrySys, text, func(delta string) {
+		retryOut, retryErr := streamAITranslation(ctx, provider, baseURL, model, apiKey, retrySys, text, func(delta string) {
 			if ctx.Err() == nil && a.isCurrentAIGen(gen) {
 				a.emitAI("ai-delta", map[string]any{"gen": gen, "text": delta})
 			}
@@ -452,7 +630,7 @@ func (a *App) runAITranslate(
 	}
 
 	if cleaned != "" {
-		size := len(cacheKey.provider) + len(cacheKey.model) + len(cacheKey.from) + len(cacheKey.to) + len(cacheKey.text) + len(cleaned) + 64
+		size := len(cacheKey.provider) + len(cacheKey.baseURL) + len(cacheKey.model) + len(cacheKey.from) + len(cacheKey.to) + len(cacheKey.tone) + len(cacheKey.text) + len(cleaned) + 64
 		aiCacheInst.put(cacheKey, cleaned, size)
 	}
 
@@ -462,14 +640,14 @@ func (a *App) runAITranslate(
 
 func streamAITranslation(
 	ctx context.Context,
-	provider, model, apiKey, sysPrompt, userText string,
+	provider, baseURL, model, apiKey, sysPrompt, userText string,
 	onDelta func(string),
 ) (string, error) {
 	switch provider {
 	case aiProviderAIStudio:
 		return streamGemini(ctx, model, apiKey, sysPrompt, userText, onDelta)
-	case aiProviderOpenRouter, aiProviderGroq:
-		return streamOpenAICompat(ctx, provider, model, apiKey, sysPrompt, userText, onDelta)
+	case aiProviderOpenRouter, aiProviderGroq, aiProviderCustom:
+		return streamOpenAICompat(ctx, provider, baseURL, model, apiKey, sysPrompt, userText, onDelta)
 	default:
 		return "", fmt.Errorf("unknown provider: %s", provider)
 	}
@@ -590,21 +768,31 @@ func buildOpenAICompatPayload(provider, model, sysPrompt, userText string) ([]by
 
 func streamOpenAICompat(
 	ctx context.Context,
-	provider, model, apiKey, sysPrompt, userText string,
+	provider, baseURL, model, apiKey, sysPrompt, userText string,
 	onDelta func(string),
 ) (string, error) {
 	preset, _ := findAIPreset(provider)
+	endpoint := preset.endpoint
+	if provider == aiProviderCustom {
+		var err error
+		endpoint, err = resolveOpenAIChatEndpoint(baseURL)
+		if err != nil {
+			return "", err
+		}
+	}
 	payload, err := buildOpenAICompatPayload(provider, model, sysPrompt, userText)
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, preset.endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	if provider == aiProviderOpenRouter {
 		req.Header.Set("HTTP-Referer", "https://github.com/translate-wails")
 		req.Header.Set("X-Title", "translate-wails")

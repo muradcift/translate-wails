@@ -10,13 +10,13 @@ export function CopyText(arg1:string):Promise<void>;
 
 export function GetAISettings():Promise<main.AISettingsView>;
 
-export function SaveAIProvider(arg1:string,arg2:string,arg3:string):Promise<main.AISettingsView>;
+export function SaveAIProvider(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.AISettingsView>;
 
 export function SetAIProvider(arg1:string):Promise<main.AISettingsView>;
 
 export function SpeakTTS(arg1:string,arg2:string):Promise<string>;
 
-export function StartAITranslate(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<number>;
+export function StartAITranslate(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<number>;
 
 export function TranslateText(arg1:string,arg2:string,arg3:string):Promise<main.TranslationResult>;
 
